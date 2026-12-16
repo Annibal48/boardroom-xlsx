@@ -10,7 +10,7 @@ automatically; the rest need a human (or Claude) eye.
 | 1 | **Loud header bands** (bright blue/green/orange/purple with white text) | Shouts louder than the numbers; looks templated | Soft `HEADER_FILL` band, bold navy text, thin rule below |
 | 2 | **Borders on every cell** (the "all borders" button) | Turns the table into a cage; hides real structure | Remove all; keep header rule, subtotal rule, grand-total double rule |
 | 3 | **Gridlines on** | Visual noise behind every value | Turn off on every sheet |
-| 4 | **Rainbow fills** (each section a different colour, zebra stripes, traffic-light cells) | Colour without meaning; prints badly | Two fills at most: header band + one highlight (the bottom line) |
+| 4 | **Rainbow fills** (each section a different colour, zebra stripes, traffic-light cells) | Colour without meaning; prints badly | Two fills at most: header band + one highlight (the bottom line). Status marks (muted tint on single cells of one or two columns, with meaning) do not count |
 | 5 | **Merged cells** in titles and headers | Breaks sorting, filtering, copy-paste and formulas | Unmerge; use Center Across Selection |
 | 6 | **Centred numbers** | Digits don't line up; hard to compare | Right-align all numbers and their headers |
 | 7 | **Mixed number formats** in a column (0 and 2 decimals, € in some cells) | Looks careless; misleads | One format per column; unit stated once |
@@ -19,7 +19,7 @@ automatically; the rest need a human (or Claude) eye.
 | 10 | **General format on decimals** (1234.5678) | Spurious precision | Apply the amount format |
 | 11 | **Emojis and icons** in labels (📈 ✅ 💰) | Unprofessional; break in some fonts/printers | Remove |
 | 12 | **Too many fonts / sizes** | No hierarchy, just noise | One family; sizes 14 / 10 / 9 / 8 |
-| 13 | **ALL CAPS headers and titles** | Harder to read; feels shouty | Sentence case (keep acronyms) |
+| 13 | **ALL CAPS headers and titles** (title block, header row, bold labels; data in capitals is content) | Harder to read; feels shouty | Sentence case (keep acronyms), with `--case` |
 | 14 | **No title, no units** | Reader must guess what and in what currency | Title, subtitle, units line in B2:B4 |
 | 15 | **Data starting in A1** | Cramped; nothing to anchor the eye | Margin column A and row 1 |
 | 16 | **No frozen panes** on long/wide tables | Lose headers when scrolling | Freeze below header, right of labels |

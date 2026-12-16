@@ -70,6 +70,12 @@ Chart series: `#262626`, `#6B6B6B`, `#A6A6A6`, `#D0D0D0`.
   saturation > 0.30, e.g. highlighter yellow `#FFFF00`). Dark muted tones such
   as navy `#1F3A5F` pass.
 - At most **two fills** per sheet: the header band and one highlight.
+- **Status marks** are the exception. When colour on single cells carries
+  meaning the user relies on ("to review", "unassigned", a key column marked in
+  the header, usually explained by a legend), keep it as a soft tint of the same
+  hue (`soft_tint()`: HSV saturation 0.24, value 0.96; distinct light greys in
+  Mono). Never on whole rows, never on totals. If the meaning is only in the
+  colour, add or keep a status column or legend so it survives B/W printing.
 - Negative numbers are **not** red. Parentheses carry the meaning. Sage/brick
   text is reserved for variance columns (actual vs budget), never for ordinary
   negative figures.
@@ -93,7 +99,8 @@ Chart series: `#262626`, `#6B6B6B`, `#A6A6A6`, `#D0D0D0`.
 - One font family per workbook. Arial is used because it renders identically on
   Windows, macOS and LibreOffice; the user can swap it for their house font.
 - Sentence case for titles and headers. No ALL CAPS except accepted acronyms
-  (EBITDA, VAT, IVA, EUR).
+  (EBITDA, VAT, IVA, EUR). Data in capitals (bank, company or account names
+  exported from an ERP) is content, not style: leave it.
 
 ## 4. Canvas and layout
 
@@ -150,8 +157,13 @@ Chart series: `#262626`, `#6B6B6B`, `#A6A6A6`, `#D0D0D0`.
 | Multiple    | `0.0"x";(0.0"x");"–"`             | 2.4x            |
 | Date        | `dd/mm/yyyy`                      | 15/12/2026      |
 | Month       | `mmm-yy`                          | Dec-26          |
-| Integer ID  | `0`                               | 2027            |
+| Integer     | `0;-0;"–"`                        | 65088 · 11 · –  |
+| Rate        | `#,##0.0000`                      | 1.0850          |
 
+- Integers are identifiers, periods and counts (document numbers, `Periodo`,
+  `Nº líneas`): no thousands separator, no decimals. Rates are exchange rates
+  and coefficients. Each column gets one kind, judged by what it holds; a text
+  column stays left-aligned wherever it sits.
 - Excel localises separators automatically (a Spanish Excel shows `1.240`).
 - One format per column. Never mix 0 and 2 decimals in the same block.
 - State the unit once in the units line instead of repeating `€` in every cell.

@@ -88,8 +88,8 @@ Or run the scripts yourself:
 
 ```bash
 python skills/boardroom-xlsx/scripts/audit.py   examples/before.xlsx
-python skills/boardroom-xlsx/scripts/restyle.py examples/before.xlsx -o examples/after.xlsx --spec examples/spec.json
-python skills/boardroom-xlsx/scripts/restyle.py examples/before.xlsx -o examples/after-mono.xlsx --spec examples/spec.json --theme mono
+python skills/boardroom-xlsx/scripts/restyle.py examples/before.xlsx -o examples/after.xlsx --spec examples/spec.json --case
+python skills/boardroom-xlsx/scripts/restyle.py examples/before.xlsx -o examples/after-mono.xlsx --spec examples/spec.json --case --theme mono
 python skills/boardroom-xlsx/scripts/render.py  examples/after.xlsx
 ```
 
@@ -99,15 +99,23 @@ format is documented at the top of `restyle.py`.
 
 ## Limitations
 
-- openpyxl does not preserve **charts, images, pivot tables or slicers**. The
-  restyle stops if it finds them, unless you pass `--force` (they are then
-  missing from the copy). Claude will tell you and offer alternatives.
+- openpyxl does not preserve **charts, images, pivot tables, slicers, sparklines
+  or extended conditional formats**. The restyle stops if it finds them, unless
+  you pass `--force` (they are then missing from the copy). Claude will tell you
+  and offer alternatives. Drop-down lists that point to another sheet (which
+  openpyxl also drops) are written back automatically.
 - Tables are only moved to B6 when no reference can break (no cross-sheet,
-  absolute or named references). Otherwise the style is applied in place.
-- ALL CAPS text is converted to sentence case; proper names may need a manual
-  touch, and the script logs every change. Use `--no-case` to skip it.
-- Designed for report-style sheets (one table per sheet, labels on the left).
-  Dashboards and multi-table sheets need a spec or manual work.
+  absolute or named references, no drop-down list fed from them). Otherwise the
+  style is applied in place.
+- Text is never re-cased by default. `--case` turns ALL CAPS headers and
+  section/total labels into sentence case (never data cells, nor cells that
+  formulas use as keys) and logs every change; proper names may need a manual touch.
+- Colours that mean something on single cells ("to review", "unassigned") are
+  kept as muted tints of the same hue; `--drop-status-fills` removes them.
+- openpyxl does not keep cached formula results: the copy recalculates when
+  Excel opens it, except in workbooks set to manual calculation (press F9).
+- Designed for report-style sheets (one table per sheet, labels on the left) and
+  listings. Dashboards and multi-table sheets need a spec or manual work.
 
 ## Customise
 

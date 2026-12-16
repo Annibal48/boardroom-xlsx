@@ -16,10 +16,14 @@ import json
 import os
 import re
 import sys
+import warnings
 import zipfile
 from collections import Counter, defaultdict
 
 from openpyxl import load_workbook
+
+# openpyxl warns that it drops x14 data validations; package_features() reports them instead.
+warnings.filterwarnings("ignore", message="Data Validation extension is not supported")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from corporate_style import has_emoji  # noqa: E402
@@ -55,9 +59,25 @@ def _is_number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+FEATURE_LABELS = {
+    "charts": "chart(s)", "images": "image(s)", "pivots": "pivot table part(s)", "slicers": "slicer(s)",
+    "ext_validations": "drop-down list(s) stored as Excel 2010 extensions",
+    "ext_cond_formats": "conditional format(s) stored as Excel 2010 extensions",
+    "sparklines": "sparkline group(s)",
+}
+# openpyxl drops these and restyle.py cannot rebuild them: it stops unless --force.
+LOST_FEATURES = ("charts", "images", "pivots", "slicers", "ext_cond_formats", "sparklines")
+
+
 def package_features(path: str) -> dict:
-    """Things openpyxl cannot round-trip: charts, images, pivots, macros."""
-    feats = {"charts": 0, "images": 0, "pivots": 0, "macros": False, "slicers": 0}
+    """
+    Things openpyxl cannot round-trip: charts, images, pivots, slicers, macros and
+    the Excel 2010 extensions inside sheet XML (drop-down lists that point to another
+    sheet, extended conditional formats, sparklines). restyle.py rebuilds the
+    drop-down lists; the rest would be lost.
+    """
+    feats = {"charts": 0, "images": 0, "pivots": 0, "macros": False, "slicers": 0,
+             "ext_validations": 0, "ext_cond_formats": 0, "sparklines": 0}
     try:
         with zipfile.ZipFile(path) as z:
             for n in z.namelist():
@@ -71,9 +91,70 @@ def package_features(path: str) -> dict:
                     feats["slicers"] += 1
                 elif n.endswith("vbaProject.bin"):
                     feats["macros"] = True
+                elif n.startswith("xl/worksheets/") and n.endswith(".xml"):
+                    x = z.read(n).decode("utf-8", "ignore")
+                    feats["ext_validations"] += x.count("<x14:dataValidation ")
+                    feats["ext_cond_formats"] += x.count("<x14:conditionalFormatting")
+                    feats["sparklines"] += x.count("<x14:sparklineGroup ")
     except zipfile.BadZipFile:
         pass
     return feats
+
+
+def ext_validations(path: str) -> dict[str, list[dict]]:
+    """
+    Data validations that Excel stores as x14 extensions (typically a drop-down list
+    whose source is on another sheet). openpyxl drops them on load; restyle.py uses
+    this to write them back as standard validations. Returns {sheet title: [rule]}.
+    """
+    out: dict[str, list[dict]] = {}
+    try:
+        z = zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, FileNotFoundError):
+        return out
+    with z:
+        wbx = z.read("xl/workbook.xml").decode("utf-8", "ignore")
+        rels = z.read("xl/_rels/workbook.xml.rels").decode("utf-8", "ignore")
+        targets = {}
+        for m in re.finditer(r"<Relationship\b[^>]*>", rels):
+            tag = m.group(0)
+            rid = re.search(r'\bId="([^"]+)"', tag)
+            tgt = re.search(r'\bTarget="([^"]+)"', tag)
+            if rid and tgt:
+                t = tgt.group(1).lstrip("/")
+                targets[rid.group(1)] = t if t.startswith("xl/") else "xl/" + t
+        for m in re.finditer(r"<sheet\b[^>]*>", wbx):
+            tag = m.group(0)
+            name = re.search(r'\bname="([^"]+)"', tag)
+            rid = re.search(r'\br:id="([^"]+)"', tag)
+            if not (name and rid) or rid.group(1) not in targets:
+                continue
+            try:
+                x = z.read(targets[rid.group(1)]).decode("utf-8", "ignore")
+            except KeyError:
+                continue
+            rules = []
+            for dv in re.finditer(r"<x14:dataValidation\b([^>]*)>(.*?)</x14:dataValidation>", x, re.S):
+                attrs = dict(re.findall(r'(\w+)="([^"]*)"', dv.group(1)))
+                body = dv.group(2)
+                f1 = re.search(r"<x14:formula1>\s*<xm:f>(.*?)</xm:f>", body, re.S)
+                f2 = re.search(r"<x14:formula2>\s*<xm:f>(.*?)</xm:f>", body, re.S)
+                sq = re.search(r"<xm:sqref>(.*?)</xm:sqref>", body, re.S)
+                if not sq:
+                    continue
+                unesc = lambda s: s.replace("&quot;", '"').replace("&apos;", "'").replace("&lt;", "<") \
+                    .replace("&gt;", ">").replace("&amp;", "&")  # noqa: E731
+                rules.append({"attrs": {k: unesc(v) for k, v in attrs.items()},
+                              "formula1": unesc(f1.group(1)) if f1 else None,
+                              "formula2": unesc(f2.group(1)) if f2 else None,
+                              "sqref": sq.group(1).strip()})
+            if rules:
+                out[unesc_name(name.group(1))] = rules
+    return out
+
+
+def unesc_name(s: str) -> str:
+    return s.replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", '"').replace("&lt;", "<").replace("&gt;", ">")
 
 
 def audit_sheet(ws) -> list[dict]:
@@ -101,19 +182,30 @@ def audit_sheet(ws) -> list[dict]:
     fills = Counter()
     saturated = Counter()
     filled_cells = 0
+    fill_cols = defaultdict(set)      # colour -> columns where it appears
+    row_fills = defaultdict(Counter)  # row -> colour counts
+    row_cells = Counter(c.row for c in cells)
     for c in cells:
         if c.fill is not None and c.fill.fill_type == "solid":
             h = _rgb(c.fill.fgColor) or _rgb(c.fill.start_color)
             if h and h not in ("FFFFFF",):
                 filled_cells += 1
                 fills[h] += 1
+                fill_cols[h].add(c.column)
+                row_fills[c.row][h] += 1
                 if aggressive(h):
                     saturated[h] += 1
     if saturated:
         top = ", ".join(f"#{h}" for h, _ in saturated.most_common(4))
         add("high", "saturated_fill", f"Loud fill colours in {sum(saturated.values())} cells ({top}).", sum(saturated.values()))
-    if len(fills) > 2:
-        add("high", "rainbow_fills", f"{len(fills)} distinct fill colours; corporate style allows two (header band + one highlight).", len(fills))
+
+    def status_mark(h: str) -> bool:
+        # A muted tint on single cells of one or two columns (e.g. "to review"), never a row band.
+        return (not aggressive(h) and len(fill_cols[h]) <= 2 and
+                all(cnt[h] < max(2, 0.5 * row_cells[r]) for r, cnt in row_fills.items() if h in cnt))
+    structural = [h for h in fills if not status_mark(h)]
+    if len(structural) > 2:
+        add("high", "rainbow_fills", f"{len(structural)} distinct fill colours; corporate style allows two (header band + one highlight).", len(structural))
     elif filled_cells > 0.25 * len(cells) and len(cells) > 20:
         add("medium", "heavy_fills", f"{filled_cells} of {len(cells)} non-empty cells have a fill.", filled_cells)
 
@@ -187,8 +279,13 @@ def audit_sheet(ws) -> list[dict]:
     emo = sum(1 for c in txt_cells if has_emoji(c.value))
     if emo:
         add("high", "emojis", f"{emo} cells contain emojis or icons.", emo)
+    # Only structural text counts: title block, the first wide row (the header) and bold
+    # labels (sections, totals). Data in capitals (bank or company names, codes) is content.
+    first_wide = min((r for r, n in row_cells.items() if n >= 2), default=0)
     caps = 0
     for c in txt_cells:
+        if not (c.row <= first_wide or (c.font is not None and c.font.b)):
+            continue
         words = [w for w in re.findall(r"[A-Za-zÁÉÍÓÚÑáéíóúñ&]{3,}", c.value)]
         if len(words) >= 2 and all(w.isupper() and w not in ACRONYMS for w in words):
             caps += 1
@@ -270,10 +367,15 @@ def main() -> None:
     print(f"# Boardroom XLSX audit — {report['file']}\n")
     print(f"**Overall score: {report['score']}/100**  (85+ presentable · <60 needs a full restyle)\n")
     p = report["package"]
-    keep = [f"{v} {k}" for k, v in p.items() if k != "macros" and v] + (["macros"] if p["macros"] else [])
-    if keep:
-        print(f"> Contains {', '.join(keep)}. openpyxl does not preserve these: restyle a copy and re-add them, "
-              f"or apply the style manually in Excel.\n")
+    lost = [f"{p[k]} {FEATURE_LABELS[k]}" for k in LOST_FEATURES if p.get(k)]
+    if lost:
+        print(f"> Contains {', '.join(lost)}. openpyxl does not preserve these, so restyle.py stops: "
+              f"restyle a copy without them (--force) and re-add them, or apply the style manually in Excel.\n")
+    if p.get("ext_validations"):
+        print(f"> Contains {p['ext_validations']} {FEATURE_LABELS['ext_validations']}. "
+              f"restyle.py writes them back as standard validations.\n")
+    if p.get("macros"):
+        print("> Contains macros. restyle.py keeps them and saves the copy as .xlsm.\n")
     for s in report["sheets"]:
         print(f"## {s['sheet']} — {s['score']}/100\n")
         if not s["findings"]:

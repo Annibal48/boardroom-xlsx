@@ -20,6 +20,7 @@ design system (see ../references/design-system.md).
 """
 from __future__ import annotations
 
+import colorsys
 import re
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -75,11 +76,12 @@ FMT = {
     "multiple": '0.0"x";(0.0"x");"–"',
     "date": "dd/mm/yyyy",
     "month": "mmm-yy",
-    "integer": "0",
+    "integer": '0;-0;"–"',
+    "rate": "#,##0.0000",
     "label": "General",
     "text": "General",
 }
-NUMERIC_KINDS = {"amount", "amount2", "thousands", "percent", "multiple", "integer"}
+NUMERIC_KINDS = {"amount", "amount2", "thousands", "percent", "multiple", "integer", "rate"}
 NO_FILL = PatternFill(fill_type=None)
 NO_BORDER = Border()
 
@@ -150,7 +152,11 @@ _EMOJI = re.compile(
 
 
 def strip_emoji(text: str) -> str:
-    return re.sub(r"\s{2,}", " ", _EMOJI.sub("", text)).strip()
+    """Remove emojis and the space they leave; any other text (spacing, indents) stays as is."""
+    if not has_emoji(text):
+        return text
+    out = re.sub(r"[ \t]*(?:%s)[ \t]*" % _EMOJI.pattern, " ", text)
+    return out.strip(" \t") if not text[:1].isspace() else out.rstrip(" \t")
 
 
 def has_emoji(text: str) -> bool:
@@ -245,6 +251,27 @@ def style_total_column(ws, col: int, first_row: int, last_row: int) -> None:
         cell.border = Border(left=_thin, top=b.top, bottom=b.bottom)
 
 
+STATUS_GREYS = ["EDEDED", "E0E0E0", "D3D3D3", "C6C6C6"]
+
+
+def soft_tint(hex6: str, rank: int = 0) -> str:
+    """
+    Muted version of a status colour (e.g. highlighter yellow for "unassigned"):
+    same hue, low saturation, light. Greys, and every colour in the mono theme,
+    become distinct light greys by rank. The result passes audit.aggressive().
+    """
+    r, g, b = (int(hex6[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    h, s, _ = colorsys.rgb_to_hsv(r, g, b)
+    if THEME == "mono" or s < 0.10:
+        return STATUS_GREYS[min(rank, len(STATUS_GREYS) - 1)]
+    r, g, b = colorsys.hsv_to_rgb(h, 0.24, 0.96)
+    return "".join(f"{round(x * 255):02X}" for x in (r, g, b))
+
+
+def status_fill(hex6: str) -> PatternFill:
+    return PatternFill("solid", start_color=hex6, end_color=hex6)
+
+
 def highlight_row(ws, row: int, first_col: int, last_col: int) -> None:
     """Soft background for ONE key row (e.g. the figure the reader must see). Use at most once per table."""
     for c in range(first_col, last_col + 1):
@@ -337,7 +364,7 @@ def write_table(ws, top: int, left: int, headers: list, rows: list[list], kinds:
     headers   : list of header labels
     rows      : list of row value lists (formulas allowed, e.g. "=SUM(C8:C10)")
     kinds     : one per column: label | text | amount | amount2 | thousands |
-                percent | multiple | date | month | integer
+                percent | multiple | date | month | integer (IDs, periods, counts) | rate
     row_roles : {row_index_in_rows: "section" | "detail" | "subtotal" | "grand" | "spacer"}
                 default "detail" (indented when it follows a section)
     total_col : index (0-based) of a totals column to emphasise

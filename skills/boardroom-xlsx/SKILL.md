@@ -18,7 +18,7 @@ Scripts (Python 3 + openpyxl; `pip install openpyxl`):
 | Script | What it does |
 |--------|--------------|
 | `scripts/audit.py FILE [--json]` | Read-only report of slop findings and a 0–100 score per sheet |
-| `scripts/restyle.py FILE [-o OUT] [--spec SPEC.json] [--theme slate\|mono]` | Writes a restyled **copy**; values and formulas untouched |
+| `scripts/restyle.py FILE [-o OUT] [--spec SPEC.json] [--theme slate\|mono] [--case]` | Writes a restyled **copy**; values and formulas untouched |
 | `scripts/corporate_style.py` | Design tokens and helpers to build new workbooks in this style |
 | `scripts/render.py FILE` | Renders each sheet to PNG through LibreOffice for a visual check |
 
@@ -29,27 +29,44 @@ Resolve paths relative to this SKILL.md's folder.
 1. **Work on a copy.** Never overwrite the user's file. `restyle.py` refuses to.
 2. **Audit first.** Run `audit.py` and summarise the findings in plain words:
    score per sheet and the 3–5 issues that matter most. If the package line says
-   the file has charts, images, pivot tables or slicers, tell the user that the
-   automated restyle would drop them and offer to (a) restyle a copy without them,
-   or (b) give step-by-step instructions to apply the style in Excel.
+   the file has charts, images, pivot tables, slicers, sparklines or extended
+   conditional formats, tell the user that the automated restyle would drop them
+   and offer to (a) restyle a copy without them (`--force`), or (b) give
+   step-by-step instructions to apply the style in Excel. Drop-down lists stored
+   as Excel 2010 extensions are not a blocker: `restyle.py` writes them back.
+   Tell apart a **report** (title, sections, totals) from a **working file**
+   (a long listing with status colours, drop-downs, helper columns): for a
+   working file, say up front that the colours that mean something stay.
 3. **Propose before editing** when the workbook is important or ambiguous: which
    sheets, title/subtitle/units you will use, and anything you will NOT touch.
    For a quick request ("make this look professional") go straight to step 4 and
    state your assumptions in the reply.
 4. **Restyle.** Run `restyle.py`. Read its log line by line:
-   - `header row …, N section(s), N subtotal(s), N grand total(s)`: check this
-     matches the sheet. If detection is wrong, write a spec JSON (format in the
-     script's docstring: `header_row`, `label_cols`, `section_rows`,
-     `subtotal_rows`, `grand_rows`, `total_cols`, `note_rows`, `decimals`,
-     `title`, `subtitle`, `units`, `skip`) and run again. Row numbers and column
-     letters in the spec refer to the **original** file.
+   - `header row …, N label col(s), N other text col(s), N figure col(s) (…),
+     N section(s), N subtotal(s), N grand total(s)`: check this matches the
+     sheet. Figure columns are typed as amount, integer (document numbers,
+     periods, counts: no separators), rate (4 decimals) or date. If detection is
+     wrong, write a spec JSON (format in the script's docstring: `header_row`,
+     `label_cols`, `column_kinds`, `section_rows`, `subtotal_rows`,
+     `grand_rows`, `total_cols`, `note_rows`, `decimals`, `title`, `subtitle`,
+     `units`, `skip`) and run again. Row numbers and column letters in the spec
+     refer to the **original** file.
    - `no title block`: supply `title`, `subtitle` (entity) and `units`
      (currency · scale · period) through the spec. Ask the user if you cannot
      infer them from the content.
-   - `ALL CAPS → sentence case`: verify proper names (banks, companies, people)
-     were not lowered. Fix those cells afterwards with openpyxl.
-   - `table left in place`: the sheet has cross-sheet or absolute references, so
-     the table was not moved to B6. That is expected; the style is still applied.
+   - `kept status colours as muted tints`: cell-level colours that mean
+     something ("to review", "unassigned") stay, in a soft tint of the same hue.
+     If a legend or note names the colours, tell the user. `--drop-status-fills`
+     removes them, only if the user agrees they mean nothing.
+   - `restored N drop-down list(s)`: expected; nothing to do.
+   - `table left in place`: the sheet has cross-sheet or absolute references, or
+     feeds a drop-down list, so the table was not moved to B6. That is expected;
+     the style is still applied.
+   - `manual calculation`: tell the user to press F9 after opening the copy.
+   Text case is left alone by default. Pass `--case` only to turn ALL CAPS
+   headers and section/total labels into sentence case; data cells and cells
+   that formulas use as keys are never changed. Then check proper names
+   (banks, companies, people) in the `ALL CAPS → sentence case` line.
 5. **Fix what the script cannot**, by hand with openpyxl and the helpers in
    `corporate_style.py`:
    - hard-coded totals (`hardcoded_totals` finding) → replace with SUM formulas
@@ -107,7 +124,8 @@ Rules when building:
 - Muted colour only, from the theme palette. Nothing vivid or neon: no Excel
   default blue/green/orange bands, no highlighter yellow, no red negatives, no
   traffic-light cells, no colour scales or data bars. At most two fills per
-  sheet (header band + one highlight).
+  sheet (header band + one highlight), plus muted status marks on single cells
+  when the colours carry meaning the user relies on.
 - Colour must be redundant: the table has to read correctly in black and white.
 - No merged cells; use Center Across Selection.
 - No borders except: rule under the header, thin rule above subtotals, rule

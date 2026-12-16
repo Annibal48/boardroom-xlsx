@@ -32,8 +32,17 @@ docs/                               README images (rendered from examples)
 
 - Scripts must never modify values, formulas or sheet order, and never overwrite the input
   (`restyle.py` writes `<name>_boardroom.xlsx` by default and refuses to overwrite).
-- openpyxl drops charts, images, pivots and slicers: `restyle.py` must keep stopping
-  unless `--force`.
+  The only exceptions are logged: emoji removal, and `--case` (opt-in: headers and
+  section/total labels only, never data cells or cells that formulas use as keys).
+- openpyxl drops charts, images, pivots, slicers, sparklines and x14 conditional formats:
+  `restyle.py` must keep stopping unless `--force`. x14 drop-down lists are rebuilt
+  (`audit.ext_validations()` + `restore_ext_validations()`).
+- Status colours on single cells carry meaning: keep them as `soft_tint()` (same hue,
+  s 0.24, v 0.96; greys in mono). The audit does not count them as rainbow fills.
+- Columns are typed by content (`column_kinds()`): text, date, integer, rate, amount.
+- Real-world test file used for 0.1.1: a 798-row bank ledger with status colours, an
+  x14 drop-down and SUMIFS keyed on header cells. Re-test that kind of file after
+  touching detection.
 - Tables are moved to B6 only when nothing can break (`shift_blockers()`): no cross-sheet,
   absolute, named or data-validation references.
 - Keep the SKILL.md frontmatter `description` under ~1,000 characters and in the third person.
@@ -46,8 +55,8 @@ pip install openpyxl            # LibreOffice + poppler needed for render.py
 S=skills/boardroom-xlsx/scripts
 python3 examples/make_before.py
 python3 $S/audit.py examples/before.xlsx | sed -n 3p          # expect a very low score
-python3 $S/restyle.py examples/before.xlsx -o examples/after.xlsx --spec examples/spec.json
-python3 $S/restyle.py examples/before.xlsx -o examples/after-mono.xlsx --spec examples/spec.json --theme mono
+python3 $S/restyle.py examples/before.xlsx -o examples/after.xlsx --spec examples/spec.json --case
+python3 $S/restyle.py examples/before.xlsx -o examples/after-mono.xlsx --spec examples/spec.json --case --theme mono
 python3 $S/audit.py examples/after.xlsx | sed -n 3p           # expect 100/100
 python3 $S/audit.py examples/after-mono.xlsx | sed -n 3p      # expect 100/100
 python3 $S/render.py examples/after.xlsx --out /tmp/r         # then look at the PNGs

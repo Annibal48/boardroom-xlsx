@@ -4,15 +4,23 @@ Boardroom XLSX - restyle an existing workbook in the corporate style (muted colo
 
 Usage:
     python restyle.py input.xlsx [-o output.xlsx] [--spec spec.json] [--force]
-                      [--theme slate|mono] [--no-shift] [--no-case] [--decimals auto|0|2]
+                      [--theme slate|mono] [--no-shift] [--case] [--drop-status-fills]
+                      [--decimals auto|0|2]
 
 Always writes a NEW file (default: <input>_boardroom.xlsx). Values and formulas are
-kept; only formatting (and, unless --no-case / emoji stripping, cosmetic text)
-changes.
+kept: only formatting changes. Two exceptions, both logged: emojis are removed from
+the cells that have them, and --case turns ALL CAPS headers and section/total labels
+into sentence case (data cells are never re-cased).
+
+Things that carry meaning are kept: cell-level status colours ("to review",
+"unassigned") become muted tints of the same hue, and drop-down lists that Excel
+stores as 2010 extensions (which openpyxl drops) are written back as standard ones.
 
 The detector handles the common case: an optional title block, one header row,
-label column(s) on the left, numeric columns to the right, optional section,
-subtotal and total rows. When it guesses wrong, pass a spec (JSON) per sheet:
+label column(s) on the left, optional section, subtotal and total rows. Every
+other column is typed by what it holds: text (left), dates, integers such as
+document numbers or periods (no separators), rates (4 decimals) and amounts.
+When it guesses wrong, pass a spec (JSON) per sheet:
 
 {
   "Cash flow": {
@@ -23,6 +31,7 @@ subtotal and total rows. When it guesses wrong, pass a spec (JSON) per sheet:
     "subtotal_rows": [10, 18],
     "grand_rows": [22],
     "total_cols": ["N"],          # original column letters
+    "column_kinds": {"E": "integer", "G": "text"},  # text|date|integer|rate|amount
     "note_rows": [24],
     "decimals": 0,
     "skip": false                 # true = leave this sheet untouched
@@ -40,15 +49,21 @@ import json
 import os
 import re
 import sys
+import warnings
+from collections import Counter
 
 from openpyxl import load_workbook
 from openpyxl.formatting.formatting import ConditionalFormattingList
 from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import column_index_from_string, get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import corporate_style as cs  # noqa: E402
-from audit import package_features  # noqa: E402
+from audit import FEATURE_LABELS, LOST_FEATURES, ext_validations, package_features  # noqa: E402
+
+# openpyxl drops x14 data validations on load; main() writes them back (see ext_validations()).
+warnings.filterwarnings("ignore", message="Data Validation extension is not supported")
 
 TOTAL_RE = re.compile(r"^\s*(sub\s*-?\s*total|total|suma)\b", re.I)
 GRAND_RE = re.compile(
@@ -56,6 +71,12 @@ GRAND_RE = re.compile(
     r"cash at end|ending balance|resultado neto|net income|net profit|^\s*net\b|^\s*total\s*$)", re.I)
 NOTE_RE = re.compile(r"^\s*(source|note|notes|fuente|nota|notas|\*|\(\d\))", re.I)
 TOTAL_COL_RE = re.compile(r"^\s*(total|fy|ytd|año|year|acumulado|full year)\b", re.I)
+# Integer columns that are identifiers, not quantities: no thousands separator, no decimals.
+CODE_RE = re.compile(r"(^|[^A-Za-z])(n[ºo°]|num|número|numero|number|id|code|c[oó]digo|ref|periodo|period|"
+                     r"año|year|mes|month|ejercicio|línea|linea|line)([^A-Za-z]|$)", re.I)
+RATE_RE = re.compile(r"(^|[^A-Za-z])(cambio|tipo de cambio|fx|rate|exchange|tasa|coef|coeficiente|factor)([^A-Za-z]|$)", re.I)
+AMOUNT_RE = re.compile(r"importe|amount|saldo|balance|total|precio|price|coste|cost|valor|value|eur|usd|"
+                       r"débito|debito|crédito|credito|debit|credit|neto|net", re.I)
 ACRONYMS = {"EBITDA", "EBIT", "VAT", "IVA", "EUR", "USD", "GBP", "FY", "YTD", "MTD", "KPI", "P&L",
             "CAPEX", "OPEX", "NIF", "CIF", "IBAN", "SII", "AEAT", "N43", "ID", "S.L.", "S.A.", "SL", "SA",
             "S.L", "S.A", "S.L.U.", "BBVA", "CEO", "CFO", "IT", "HR", "Q1", "Q2", "Q3", "Q4", "H1", "H2", "UK", "US", "EU"}
@@ -92,10 +113,79 @@ def sentence_case(text: str) -> str:
 
 
 def clean_text(v, do_case: bool):
+    """Emojis out (only when there are any); sentence case only when asked. Nothing else changes."""
     if not is_text(v):
         return v
     v2 = cs.strip_emoji(v)
     return sentence_case(v2) if do_case else v2
+
+
+def fill_hex(cell) -> str | None:
+    f = cell.fill
+    if f is None or f.fill_type != "solid" or f.fgColor is None or f.fgColor.type != "rgb":
+        return None
+    v = str(f.fgColor.rgb)[-6:].upper()
+    return v if re.fullmatch(r"[0-9A-F]{6}", v) and v != "FFFFFF" else None
+
+
+def formula_kind(f: str, header: str) -> str:
+    """Best guess for a formula column when the file has no cached values."""
+    up = f.upper()
+    if re.match(r"=\s*(IFERROR\(\s*)?COUNT", up):
+        return "integer"
+    if re.search(r"\b(VLOOKUP|XLOOKUP|HLOOKUP|INDEX|CONCAT|CONCATENATE|TEXT|LEFT|RIGHT|MID|TRIM|UPPER|LOWER|PROPER)\(", up) \
+            and not re.search(r"\b(SUM|SUMIF|SUMIFS|SUMPRODUCT|ROUND|AVERAGE)\(", up):
+        return "amount" if AMOUNT_RE.search(header) else "text"
+    return "amount"
+
+
+def column_kinds(cells: dict, cached: dict, header: int, last_r: int, cols: list[int]) -> dict[int, str]:
+    """
+    What each column holds, judged by its body values (cached results for formulas
+    when the file has them): text | date | integer (codes, periods, counts) | rate | amount.
+    A column of document numbers or periods must not get the amount format, and a
+    text column must stay left-aligned even if it sits right of the figures.
+    """
+    kinds = {}
+    for c in cols:
+        hv = cells.get((header, c))
+        head = str(hv.value) if hv is not None and hv.value is not None else ""
+        consts, guesses = [], []
+        for r in range(header + 1, last_r + 1):
+            cell = cells.get((r, c))
+            if cell is None:
+                continue
+            v = cell.value
+            if is_formula(v):
+                cv = cached.get((r, c))
+                if cv is not None and not (isinstance(cv, str) and cv.strip() == ""):
+                    consts.append(cv)
+                else:
+                    guesses.append(formula_kind(v, head))
+            else:
+                consts.append(v)
+        if not consts and not guesses:
+            kinds[c] = "text"
+            continue
+        if not consts:
+            kinds[c] = Counter(guesses).most_common(1)[0][0]
+            continue
+        n = len(consts)
+        text_n = sum(1 for v in consts if isinstance(v, str))
+        date_n = sum(1 for v in consts if isinstance(v, (dt.date, dt.datetime, dt.time)))
+        nums = [v for v in consts if is_num(v)]
+        if text_n >= 0.6 * n:
+            kinds[c] = "text"
+        elif date_n >= 0.6 * n:
+            kinds[c] = "date"
+        elif nums and all(float(v).is_integer() for v in nums) and CODE_RE.search(head) \
+                and not AMOUNT_RE.search(head):
+            kinds[c] = "integer"
+        elif nums and RATE_RE.search(head) and max(abs(v) for v in nums) < 1000:
+            kinds[c] = "rate"
+        else:
+            kinds[c] = "amount"
+    return kinds
 
 
 def shift_blockers(wb, ws) -> str | None:
@@ -112,6 +202,9 @@ def shift_blockers(wb, ws) -> str | None:
             for c in row:
                 if is_formula(c.value) and pat.search(c.value):
                     return f"referenced from sheet '{other.title}'"
+        for dv in other.data_validations.dataValidation:
+            if any(f and pat.search("=" + f) for f in (dv.formula1, dv.formula2)):
+                return f"source of a drop-down list in sheet '{other.title}'"
     try:
         for dn in wb.defined_names.values():
             if dn.attr_text and name in dn.attr_text:
@@ -130,7 +223,7 @@ def shift_blockers(wb, ws) -> str | None:
 
 
 # ------------------------------------------------------------ detection ---
-def detect(ws, spec: dict) -> dict | None:
+def detect(ws, spec: dict, cached: dict | None = None) -> dict | None:
     cells = {(c.row, c.column): c for row in ws.iter_rows() for c in row if c.value is not None and str(c.value).strip() != ""}
     if not cells:
         return None
@@ -174,7 +267,13 @@ def detect(ws, spec: dict) -> dict | None:
                 break
         if not label_cols:
             label_cols = [t_min_c]
-    num_cols = [c for c in range(label_cols[-1] + 1, t_max_c + 1)]
+    # every other column: typed by what it holds (a spec can override with "column_kinds")
+    rest = list(range(label_cols[-1] + 1, t_max_c + 1))
+    col_kind = column_kinds(cells, cached or {}, header, max_r, rest)
+    for letter, kind in spec.get("column_kinds", {}).items():
+        col_kind[column_index_from_string(letter)] = kind
+    num_cols = [c for c in rest if col_kind.get(c) != "text"]
+    text_cols = [c for c in rest if col_kind.get(c) == "text"]
 
     # last row of the table = last row with a number/formula in a numeric column
     last_data = header
@@ -251,7 +350,7 @@ def detect(ws, spec: dict) -> dict | None:
     if "total_cols" in spec:
         total_cols = [column_index_from_string(x) if isinstance(x, str) else int(x) for x in spec["total_cols"]]
     else:
-        for c in num_cols[-2:]:
+        for c in [c for c in num_cols if col_kind.get(c) == "amount"][-2:]:
             hv = cells.get((header, c))
             if hv is not None and is_text(hv.value) and TOTAL_COL_RE.search(hv.value) and len(num_cols) >= 3:
                 total_cols.append(c)
@@ -259,13 +358,65 @@ def detect(ws, spec: dict) -> dict | None:
     return {
         "table": True, "min_r": min_r, "max_r": max_r, "min_c": t_min_c, "max_c": t_max_c,
         "header": header, "label_cols": label_cols, "num_cols": num_cols, "last_data": last_data,
+        "text_cols": text_cols, "col_kind": col_kind,
         "roles": roles, "title_lines": title_lines, "super_rows": super_rows,
         "note_rows": sorted(note_rows), "total_cols": total_cols,
     }
 
 
 # ------------------------------------------------------------ restyle -----
-def restyle_sheet(wb, ws, spec: dict, opts) -> list[str]:
+REF_RE = re.compile(r"(?<![A-Za-z0-9_.$])(?:(?:'([^']+)'|([A-Za-z0-9_.]+))!)?\$?([A-Z]{1,3})\$?(\d+)(?![\d(])")
+RANGE_RE = re.compile(r"(?:'[^']+'!|[A-Za-z0-9_.]+!)?\$?[A-Z]{1,3}\$?\d*:\$?[A-Z]{1,3}\$?\d*")
+
+
+def referenced_cells(wb, ws) -> set[str]:
+    """Single cells of `ws` that some formula points to (current coordinates, e.g. 'F4')."""
+    refs = set()
+    for other in wb.worksheets:
+        for row in other.iter_rows():
+            for c in row:
+                if not is_formula(c.value):
+                    continue
+                singles = RANGE_RE.sub(" ", re.sub(r'"[^"]*"', "", c.value))  # ranges and strings out
+                for quoted, plain, col, rownum in REF_RE.findall(singles):
+                    sheet = quoted or plain
+                    if (sheet and sheet == ws.title) or (not sheet and other is ws):
+                        refs.add(f"{col}{rownum}")
+    return refs
+
+
+def find_status_fills(ws, d: dict) -> dict[tuple[int, int], str]:
+    """
+    Fills that carry meaning on single cells ("to review", "unassigned", a key
+    column marked in the header), as opposed to decoration on whole rows (header
+    bands, zebra stripes, section bands). A row is a band when one colour covers
+    60 %+ of its non-empty cells (2 or more); inside a band, a cell of another
+    colour is a mark. Only the header row and detail rows are searched: fills on
+    section, subtotal and total rows are structure, which the style replaces.
+    """
+    if not d.get("table"):
+        return {}
+    marks = {}
+    rows = [d["header"]] + [r for r, role in d["roles"].items() if role == "detail"]
+    for r in rows:
+        filled, nonempty = {}, 0
+        for c in range(d["min_c"], d["max_c"] + 1):
+            cell = ws.cell(r, c)
+            nonempty += cell.value is not None and str(cell.value).strip() != ""
+            h = fill_hex(cell)
+            if h:
+                filled[c] = h
+        if not filled:
+            continue
+        major, n = Counter(filled.values()).most_common(1)[0]
+        band = n >= 2 and n >= 0.6 * max(nonempty, 1)
+        for c, h in filled.items():
+            if not band or h != major:
+                marks[(r, c)] = h
+    return marks
+
+
+def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[str]:
     log = []
     if spec.get("skip"):
         return ["skipped (spec)"]
@@ -285,17 +436,24 @@ def restyle_sheet(wb, ws, spec: dict, opts) -> list[str]:
             if c.value is not None:
                 orig_fmt[(c.row, c.column)] = (c.number_format or "General", c.is_date)
 
+    emoji_cells = 0
     for row in ws.iter_rows():
         for c in row:
             if is_text(c.value) and cs.has_emoji(c.value):
                 c.value = cs.strip_emoji(c.value)
+                emoji_cells += 1
+    if emoji_cells:
+        log.append(f"removed emojis from {emoji_cells} cell(s)")
 
-    d = detect(ws, spec)
+    d = detect(ws, spec, cached)
     if d is None:
         cs.set_canvas(ws)
         return log + ["empty sheet: canvas only"]
 
-    # 3. wipe styles, conditional formatting, tab colour
+    # status marks survive the wipe (in muted tones) unless the user asks to drop them
+    marks = {} if opts.drop_status else find_status_fills(ws, d)
+
+    # 3. wipe styles, conditional formatting, tab colour. Values are not touched.
     if len(ws.conditional_formatting):
         log.append("removed conditional formatting")
     ws.conditional_formatting = ConditionalFormattingList()
@@ -306,11 +464,6 @@ def restyle_sheet(wb, ws, spec: dict, opts) -> list[str]:
             c.fill = cs.NO_FILL
             c.border = cs.NO_BORDER
             c.alignment = Alignment()
-            if c.value is not None and c.row >= d.get("header", 1):
-                new = clean_text(c.value, opts.case)
-                if new != c.value:
-                    case_changes.append(f"{c.coordinate}: {c.value!r} → {new!r}")
-                    c.value = new
     for r in range(1, d["max_r"] + 1):
         if ws.row_dimensions[r].height:
             ws.row_dimensions[r].height = None
@@ -363,6 +516,9 @@ def restyle_sheet(wb, ws, spec: dict, opts) -> list[str]:
     last_col = C(d["max_c"])
     label_cols = [C(c) for c in d["label_cols"]]
     num_cols = [C(c) for c in d["num_cols"]]
+    text_cols = [C(c) for c in d["text_cols"]]
+    col_kind = d["col_kind"]
+    amount_cols = [c for c in d["num_cols"] if col_kind.get(c) == "amount"]
     hdr = R(header)
 
     # title block
@@ -383,7 +539,7 @@ def restyle_sheet(wb, ws, spec: dict, opts) -> list[str]:
     dec_votes = [0, 0]
     mags = []
     for r in range(header + 1, d["last_data"] + 1):
-        for c in d["num_cols"]:
+        for c in amount_cols:
             f, is_date = orig_fmt.get((r, c), ("General", False))
             v = ws.cell(R(r), C(c)).value
             if is_date or "%" in f or not (is_num(v) or is_formula(v)):
@@ -404,8 +560,11 @@ def restyle_sheet(wb, ws, spec: dict, opts) -> list[str]:
 
     def kind_for(r_orig, c_orig, row_label):
         f, is_date = orig_fmt.get((r_orig, c_orig), ("General", False))
-        if is_date:
+        ck = col_kind.get(c_orig, "amount")
+        if is_date or ck == "date":
             return "date"
+        if ck in ("integer", "rate"):
+            return ck
         if "%" in f or (row_label and "%" in row_label) or c_orig in pct_cols:
             return "percent"
         if re.fullmatch(r'0\.0"?x"?', f.split(";")[0] or ""):
@@ -470,15 +629,62 @@ def restyle_sheet(wb, ws, spec: dict, opts) -> list[str]:
                 ws.cell(R(nr), c).alignment = cs.ALIGN_LEFT
 
     # 8. widths, freeze, print
-    cs.fit_columns(ws, hdr, R(d["last_data"]), first_col, last_col, set(label_cols), header_row=hdr)
+    cs.fit_columns(ws, hdr, R(d["last_data"]), first_col, last_col, set(label_cols) | set(text_cols), header_row=hdr)
+    # formula cells are sized blind (no value): widen figure columns to fit cached results
+    if cached:
+        need = 0
+        for c in amount_cols:
+            for r in range(header + 1, d["last_data"] + 1):
+                v = cached.get((r, c))
+                if is_num(v) and is_formula(ws.cell(R(r), C(c)).value):
+                    need = max(need, len(f"{abs(v):,.{2 if amount_kind == 'amount2' else 0}f}") + 3)
+        if need:
+            for c in amount_cols:
+                col = ws.column_dimensions[get_column_letter(C(c))]
+                col.width = max(col.width or 0, min(18, need))
     ws.freeze_panes = ws.cell(hdr + 1, label_cols[-1] + 1)
     cs.set_print(ws, hdr, last_col - first_col + 1)
 
+    # 9. sentence case, only when asked (--case) and only on structural text:
+    #    header row and the labels of section / subtotal / total rows. Data is content.
+    if opts.case:
+        targets = [ws.cell(hdr, c) for c in range(first_col, last_col + 1)]
+        for r_orig, role in roles.items():
+            if role in ("section", "subtotal", "grand"):
+                targets.append(ws.cell(R(r_orig), label_cols[0]))
+        keys = referenced_cells(wb, ws)
+        kept = 0
+        for cell in targets:
+            new = clean_text(cell.value, True)
+            if new == cell.value:
+                continue
+            if cell.coordinate in keys:   # a formula uses this text as a key (SUMIFS criterion, lookup)
+                kept += 1
+                continue
+            case_changes.append(f"{cell.coordinate}: {cell.value!r} → {new!r}")
+            cell.value = new
+        if kept:
+            log.append(f"left {kept} ALL CAPS cell(s) as is: formulas use them as keys")
     if case_changes:
         log.append(f"ALL CAPS → sentence case in {len(case_changes)} cell(s) (check proper names): "
                    + "; ".join(case_changes[:6]) + (" …" if len(case_changes) > 6 else ""))
+
+    # 10. status marks back on, in muted tones of the same hue (greys in mono)
+    if marks:
+        order = [h for h, _ in Counter(marks.values()).most_common()]
+        tint = {h: cs.soft_tint(h, i) for i, h in enumerate(order)}
+        for (r, c), h in marks.items():
+            ws.cell(R(r), C(c)).fill = cs.status_fill(tint[h])
+        counts = Counter(marks.values())
+        log.append("kept status colours as muted tints: " + ", ".join(
+            f"#{h}→#{tint[h]} ×{counts[h]}" for h in order) +
+            ". If a legend names these colours, check it still reads right (or use --drop-status-fills)")
+
     n = {k: sum(1 for v in roles.values() if v == k) for k in ("section", "subtotal", "grand")}
-    log.append(f"header row {hdr}, {len(label_cols)} label col(s), {len(num_cols)} numeric col(s), "
+    kinds = Counter(col_kind.get(c) for c in d["num_cols"])
+    kind_txt = ", ".join(f"{v} {k}" for k, v in sorted(kinds.items()))
+    log.append(f"header row {hdr}, {len(label_cols)} label col(s), {len(text_cols)} other text col(s), "
+               f"{len(num_cols)} figure col(s) ({kind_txt or 'none'}), "
                f"{n['section']} section(s), {n['subtotal']} subtotal(s), {n['grand']} grand total(s), format {amount_kind}")
     return log
 
@@ -488,17 +694,24 @@ def main() -> None:
     ap.add_argument("path")
     ap.add_argument("-o", "--output")
     ap.add_argument("--spec", help="JSON file with per-sheet overrides")
-    ap.add_argument("--force", action="store_true", help="proceed even if charts/images/pivots would be lost")
+    ap.add_argument("--force", action="store_true",
+                    help="proceed even if charts, images, pivots, slicers, sparklines or extended "
+                         "conditional formats would be lost")
     ap.add_argument("--no-shift", dest="shift", action="store_false", help="never move tables to B6")
-    ap.add_argument("--no-case", dest="case", action="store_false", help="keep ALL CAPS text as is")
+    ap.add_argument("--case", dest="case", action="store_true",
+                    help="ALL CAPS headers and section/total labels → sentence case (changes those values)")
+    ap.add_argument("--no-case", dest="case", action="store_false", help="(default) leave text case as is")
+    ap.add_argument("--drop-status-fills", dest="drop_status", action="store_true",
+                    help="remove cell-level status colours instead of keeping them as muted tints")
     ap.add_argument("--decimals", choices=["auto", "0", "2"], default="auto")
     ap.add_argument("--theme", choices=sorted(cs.THEMES), default="slate",
                     help="slate = muted corporate colour (default), mono = greyscale")
+    ap.set_defaults(case=False)
     opts = ap.parse_args()
 
     cs.use_theme(opts.theme)
     feats = package_features(opts.path)
-    lost = [f"{v} {k}" for k, v in feats.items() if k in ("charts", "images", "pivots", "slicers") and v]
+    lost = [f"{feats[k]} {FEATURE_LABELS[k]}" for k in LOST_FEATURES if feats.get(k)]
     if lost and not opts.force:
         sys.exit(f"Stopped: the file contains {', '.join(lost)}, which openpyxl would drop. "
                  f"Re-run with --force to restyle a copy without them, or style it manually.")
@@ -510,12 +723,53 @@ def main() -> None:
 
     spec_all = json.load(open(opts.spec, encoding="utf-8")) if opts.spec else {}
     wb = load_workbook(opts.path, keep_vba=feats["macros"])
+    # cached formula results (when the file was last saved by Excel) help type formula columns
+    wb_vals = load_workbook(opts.path, data_only=True)
     print(f"Restyling {os.path.basename(opts.path)} → {os.path.basename(out)} (theme: {opts.theme})")
+    restored = restore_ext_validations(wb, opts.path)
+    for title, n in restored.items():
+        print(f"  [{title}] restored {n} drop-down list(s) that openpyxl drops (Excel 2010 extension → standard validation)")
     for ws in wb.worksheets:
-        for line in restyle_sheet(wb, ws, spec_all.get(ws.title, {}), opts):
+        vs = wb_vals[ws.title]
+        cached = {(c.row, c.column): c.value for row in vs.iter_rows() for c in row if c.value is not None}
+        for line in restyle_sheet(wb, ws, spec_all.get(ws.title, {}), opts, cached):
             print(f"  [{ws.title}] {line}")
+    # openpyxl does not keep cached formula results: have Excel recalculate on open,
+    # otherwise formula cells look empty until the user presses F9.
+    from openpyxl.workbook.properties import CalcProperties
+    if wb.calculation is None:
+        wb.calculation = CalcProperties()
+    wb.calculation.fullCalcOnLoad = True
+    if wb.calculation.calcMode == "manual":
+        print("  Note: the workbook uses manual calculation (kept as is). Formula results stay blank "
+              "until the user presses F9 in Excel, because openpyxl does not keep cached results.")
     wb.save(out)
     print(f"Saved {out}")
+
+
+def restore_ext_validations(wb, path: str) -> dict[str, int]:
+    """Write x14 data validations back as standard ones, so drop-down lists survive."""
+    done = {}
+    for title, rules in ext_validations(path).items():
+        if title not in wb.sheetnames:
+            continue
+        ws = wb[title]
+        for rule in rules:
+            a = rule["attrs"]
+            boolean = lambda k: a.get(k) in ("1", "true")  # noqa: E731
+            dv = DataValidation(
+                type=a.get("type"), operator=a.get("operator"),
+                formula1=rule["formula1"], formula2=rule["formula2"],
+                allow_blank=boolean("allowBlank"),
+                showDropDown=boolean("showDropDown"),  # Excel's flag is inverted: true hides the arrow
+                showInputMessage=boolean("showInputMessage"), showErrorMessage=boolean("showErrorMessage"),
+                errorStyle=a.get("errorStyle"), errorTitle=a.get("errorTitle"), error=a.get("error"),
+                promptTitle=a.get("promptTitle"), prompt=a.get("prompt"))
+            for rng in rule["sqref"].split():
+                dv.add(rng)
+            ws.add_data_validation(dv)
+        done[title] = len(rules)
+    return done
 
 
 if __name__ == "__main__":
