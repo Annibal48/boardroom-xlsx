@@ -72,9 +72,11 @@ Chart series: `#262626`, `#6B6B6B`, `#A6A6A6`, `#D0D0D0`.
 - At most **two fills** per sheet: the header band and one highlight.
 - **Status marks** are the exception. When colour on single cells carries
   meaning the user relies on ("to review", "unassigned", a key column marked in
-  the header, usually explained by a legend), keep it as a soft tint of the same
-  hue (`soft_tint()`: HSV saturation 0.24, value 0.96; distinct light greys in
-  Mono). Never on whole rows, never on totals. If the meaning is only in the
+  the header, usually explained by a legend), keep it. A colour that is already
+  soft stays as it is; a loud one becomes a soft tint of the same hue
+  (`soft_tint()`: HSV saturation 0.24, value 0.96). Mono: distinct light greys.
+  One mapping per workbook, so the legend and the cells it explains always
+  match. Never on whole rows, never on totals. If the meaning is only in the
   colour, add or keep a status column or legend so it survives B/W printing.
 - Negative numbers are **not** red. Parentheses carry the meaning. Sage/brick
   text is reserved for variance columns (actual vs budget), never for ordinary

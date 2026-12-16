@@ -38,7 +38,7 @@ When it guesses wrong, pass a spec (JSON) per sheet:
     "subtotal_rows": [10, 18],
     "grand_rows": [22],
     "total_cols": ["N"],          # original column letters
-    "column_kinds": {"E": "integer", "G": "text"},  # text|date|integer|rate|amount
+    "column_kinds": {"E": "integer", "G": "text"},  # text|date|integer|rate|amount|mixed
     "note_rows": [24],
     "single_table": false,        # true = do not look for further tables below the main one
     "decimals": 0,
@@ -101,6 +101,11 @@ def is_num(v) -> bool:
 
 def is_formula(v) -> bool:
     return isinstance(v, str) and v.startswith("=")
+
+
+def is_figure(v) -> bool:
+    """A value a figure column holds: number, date or formula."""
+    return is_num(v) or is_formula(v) or isinstance(v, (dt.date, dt.datetime, dt.time))
 
 
 def is_text(v) -> bool:
@@ -188,6 +193,10 @@ def column_kinds(cells: dict, cached: dict, header: int, last_r: int, cols: list
         nums = [v for v in consts if is_num(v)]
         if text_n >= 0.6 * n:
             kinds[c] = "text"
+        elif nums and (text_n >= 0.2 * n or (text_n >= 2 and text_n >= 0.1 * n)):
+            # values of every sort ("Current value": a name, a year, an amount):
+            # numbers keep the format they had, nothing is forced on them
+            kinds[c] = "mixed"
         elif date_n >= 0.6 * n:
             kinds[c] = "date"
         elif nums and all(float(v).is_integer() for v in nums) and CODE_RE.search(head) \
@@ -303,10 +312,17 @@ def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached:
     text_cols = [c for c in rest if col_kind.get(c) == "text"]
 
     # last row of the table = last row with a number/formula in a numeric column
+    # (a mixed column counts any value; a table of text only runs to its last contiguous row)
     last_data = header
     for r in range(header + 1, end_r + 1):
-        if any((r, c) in cells and (is_num(cells[(r, c)].value) or is_formula(cells[(r, c)].value)) for c in num_cols):
+        if any((r, c) in cells and (is_figure(cells[(r, c)].value) or col_kind.get(c) == "mixed")
+               for c in num_cols):
             last_data = r
+    if not num_cols:
+        r = header + 1
+        while r <= end_r and row_cells.get(r):
+            last_data = r
+            r += 1
     if last_row is not None:
         last_data = max(header, last_row)
 
@@ -443,8 +459,8 @@ def detect(ws, spec: dict, cached: dict | None = None) -> dict | None:
     last_data, roles, t_min_c, t_max_c = b["last_data"], b["roles"], b["min_c"], b["max_c"]
     lab = label_cols[0]
 
-    def has_figures(r):
-        return any((r, c) in cells for c in num_cols)
+    def has_figures(r):   # a number or formula in a figure column (text there is a note)
+        return any((r, c) in cells and is_figure(cells[(r, c)].value) for c in num_cols)
 
     blocks = []
     for i, s in enumerate(secondary):
@@ -549,7 +565,8 @@ def find_status_fills(ws, d: dict) -> dict[tuple[int, int], str]:
 
 def _status_fills_in(ws, d: dict) -> dict[tuple[int, int], str]:
     marks = {}
-    rows = [d["header"]] + [r for r, role in d["roles"].items() if role == "detail"]
+    # note rows too: a colour legend under the table must keep the colours it explains
+    rows = [d["header"]] + [r for r, role in d["roles"].items() if role == "detail"] + list(d.get("note_rows", []))
     for r in rows:
         filled, nonempty = {}, 0
         for c in range(d["min_c"], d["max_c"] + 1):
@@ -570,12 +587,52 @@ def _status_fills_in(ws, d: dict) -> dict[tuple[int, int], str]:
 
 DECORATIVE_CF = ("colorScale", "dataBar", "iconSet")
 
+# One mapping per workbook, so a legend and the cells it explains keep the same colour.
+PALETTE: dict[str, str] = {}
+
+
+def status_colour(h: str) -> str:
+    """
+    Colour for a status mark or a conditional-format fill. Colours that are already soft
+    stay as they are (they mean something and pass the audit); loud ones become a soft
+    tint of the same hue. Mono: every colour becomes a distinct grey (pure greys stay).
+    """
+    h = h.upper()
+    if h in PALETTE:
+        return PALETTE[h]
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    if cs.THEME == "mono":
+        if r == g == b:
+            out = h
+        else:
+            used = set(PALETTE.values())
+            out = next((x for x in cs.STATUS_GREYS if x not in used), cs.STATUS_GREYS[-1])
+    elif aggressive(h):
+        out = cs.soft_tint(h)
+        k = 0
+        while out in PALETTE.values() and k < 3:   # two loud colours of one hue stay apart
+            k += 1
+            out = cs.soft_tint(h, k)
+    else:
+        out = h
+    PALETTE[h] = out
+    return out
+
 
 def _hex(color) -> str | None:
     if color is None or getattr(color, "type", None) != "rgb" or not isinstance(color.rgb, str):
         return None
     v = color.rgb[-6:].upper()
     return v if re.fullmatch(r"[0-9A-F]{6}", v) else None
+
+
+def _rgb_set(color) -> str | None:
+    """An rgb colour that is actually set (not the empty 00000000)."""
+    if color is None or getattr(color, "type", None) != "rgb" or not isinstance(color.rgb, str):
+        return None
+    if color.rgb.upper() == "00000000":
+        return None
+    return _hex(color)
 
 
 def mute_conditional_formats(ws) -> tuple[int, int]:
@@ -587,7 +644,6 @@ def mute_conditional_formats(ws) -> tuple[int, int]:
     old = ws.conditional_formatting
     new = ConditionalFormattingList()
     kept = dropped = 0
-    ranks: dict[str, int] = {}
     for rng in old:
         for rule in rng.rules:
             if rule.type in DECORATIVE_CF:
@@ -595,9 +651,11 @@ def mute_conditional_formats(ws) -> tuple[int, int]:
                 continue
             dxf = rule.dxf
             if dxf is not None and dxf.fill is not None:
-                h = _hex(dxf.fill.bgColor) or _hex(dxf.fill.fgColor)
+                # Excel files written by other tools may leave bgColor empty (00000000)
+                # and put the colour in fgColor
+                h = next((x for x in (_rgb_set(dxf.fill.bgColor), _rgb_set(dxf.fill.fgColor)) if x), None)
                 if h and h != "FFFFFF":
-                    tint = "FF" + cs.soft_tint(h, ranks.setdefault(h, len(ranks)))
+                    tint = "FF" + status_colour(h)
                     dxf.fill = PatternFill(bgColor=tint, fgColor=tint, fill_type=dxf.fill.fill_type or "solid")
             if dxf is not None and dxf.font is not None:
                 h = _hex(dxf.font.color)
@@ -801,7 +859,7 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
         ck = kinds.get(c_orig, "amount")
         if is_date or ck == "date":
             return "date"
-        if ck in ("integer", "rate"):
+        if ck in ("integer", "rate", "mixed"):
             return ck
         if "%" in f or (row_label and "%" in row_label) or c_orig in pcts:
             return "percent"
@@ -824,7 +882,13 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
                 c = C(c_orig)
                 cell = ws.cell(r, c)
                 if c in b_numeric:
-                    cs.style_body_cell(cell, kind_for(r_orig, c_orig, row_label, kinds, pcts))
+                    k = kind_for(r_orig, c_orig, row_label, kinds, pcts)
+                    if k == "mixed":
+                        cs.style_body_cell(cell, "label")
+                        if is_num(cell.value) or is_formula(cell.value):
+                            cell.alignment = cs.ALIGN_RIGHT
+                    else:
+                        cs.style_body_cell(cell, k)
                 else:
                     lvl = 1 if (in_section and role == "detail" and c == b_labels[0]) else 0
                     cs.style_body_cell(cell, "label", indent_level=lvl)
@@ -940,12 +1004,12 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     # 10. status marks back on, in muted tones of the same hue (greys in mono)
     if marks:
         order = [h for h, _ in Counter(marks.values()).most_common()]
-        tint = {h: cs.soft_tint(h, i) for i, h in enumerate(order)}
+        tint = {h: status_colour(h) for h in order}
         for (r, c), h in marks.items():
             ws.cell(R(r), C(c)).fill = cs.status_fill(tint[h])
         counts = Counter(marks.values())
-        log.append("kept status colours as muted tints: " + ", ".join(
-            f"#{h}→#{tint[h]} ×{counts[h]}" for h in order) +
+        log.append("kept status colours (loud ones as muted tints): " + ", ".join(
+            (f"#{h}→#{tint[h]}" if tint[h] != h else f"#{h}") + f" ×{counts[h]}" for h in order) +
             ". If a legend names these colours, check it still reads right (or use --drop-status-fills)")
 
     n = {k: sum(1 for v in roles.values() if v == k) for k in ("section", "subtotal", "grand")}
@@ -1001,6 +1065,7 @@ def main() -> None:
     wb_vals = load_workbook(opts.path, data_only=True)
     print(f"Restyling {os.path.basename(opts.path)} → {os.path.basename(out)} (theme: {opts.theme})")
     restored = restore_ext_validations(wb, opts.path)
+    PALETTE.clear()
     for title, n in restored.items():
         print(f"  [{title}] restored {n} drop-down list(s) that openpyxl drops (Excel 2010 extension → standard validation)")
     tab_colours = {ws.title: copy(ws.sheet_properties.tabColor) if ws.sheet_properties.tabColor else None

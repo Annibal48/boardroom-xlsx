@@ -38,9 +38,15 @@ docs/                               README images (rendered from examples)
   dynamic arrays (`xl/metadata.xml` + `cm=`):
   `restyle.py` must keep stopping unless `--force`. x14 drop-down lists are rebuilt
   (`audit.ext_validations()` + `restore_ext_validations()`).
-- Status colours on single cells carry meaning: keep them as `soft_tint()` (same hue,
-  s 0.24, v 0.96; greys in mono). The audit does not count them as rainbow fills.
-- Columns are typed by content (`column_kinds()`): text, date, integer, rate, amount.
+- Status colours on single cells carry meaning: `status_colour()` keeps soft ones as they
+  are and turns loud ones into `soft_tint()` (same hue, s 0.24, v 0.96; greys in mono),
+  with one mapping per workbook (`PALETTE`) so legends match. Note rows are scanned too
+  (colour legends). The audit does not count them as rainbow fills.
+- Columns are typed by content (`column_kinds()`): text, date, integer, rate, amount, and
+  mixed (values of every sort: numbers keep their original format).
+- Conditional-format fills: the colour may be in fgColor with bgColor 00000000.
+- Real-world test file used for 0.1.4: a 10-sheet checklist with a priority colour legend,
+  "done" rows by conditional format and columns mixing names, years and amounts.
 - Stacked tables: `find_secondary_tables()` + `analyze_block()` per table; a sheet with
   several tables is never moved. A "Total …" row whose formulas match a neighbour's
   shape (`formula_shape()`) is a line item, not a subtotal.

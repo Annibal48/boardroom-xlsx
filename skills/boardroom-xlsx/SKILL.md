@@ -54,8 +54,10 @@ Resolve paths relative to this SKILL.md's folder.
    - `no title block`: supply `title`, `subtitle` (entity) and `units`
      (currency · scale · period) through the spec. Ask the user if you cannot
      infer them from the content.
-   - `kept status colours as muted tints`: cell-level colours that mean
-     something ("to review", "unassigned") stay, in a soft tint of the same hue.
+   - `kept status colours (loud ones as muted tints)`: cell-level colours that
+     mean something ("to review", "unassigned") stay; soft ones unchanged, loud
+     ones as a soft tint of the same hue. A colour legend under the table keeps
+     the same colours.
      If a legend or note names the colours, tell the user. `--drop-status-fills`
      removes them, only if the user agrees they mean nothing.
    - `restored N drop-down list(s)`: expected; nothing to do.
@@ -63,6 +65,8 @@ Resolve paths relative to this SKILL.md's folder.
      similar still works, in soft tones. Scales, bars and icons are removed.
    - `cleared the built-in style of N Excel table(s)`: expected; each Excel table
      is styled on its own, and tables side by side are never moved.
+   - `mixed` in the column kinds: a column of values of every sort (a name, a
+     year, an amount). Its numbers keep the format they had.
    - `further table: header row …`: a second table below the main one was found
      and styled on its own. If it is not a table, pass `"single_table": true`.
    - `table left in place`: the sheet has cross-sheet or absolute references, or

@@ -253,7 +253,7 @@ def style_total_column(ws, col: int, first_row: int, last_row: int) -> None:
         cell.border = Border(left=_thin, top=b.top, bottom=b.bottom)
 
 
-STATUS_GREYS = ["EDEDED", "E0E0E0", "D3D3D3", "C6C6C6"]
+STATUS_GREYS = ["EDEDED", "E0E0E0", "D3D3D3", "C6C6C6", "F5F5F5", "BABABA"]
 
 
 def soft_tint(hex6: str, rank: int = 0) -> str:

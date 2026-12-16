@@ -112,7 +112,8 @@ format is documented at the top of `restyle.py`.
   section/total labels into sentence case (never data cells, nor cells that
   formulas use as keys) and logs every change; proper names may need a manual touch.
 - Colours that mean something on single cells ("to review", "unassigned") are
-  kept as muted tints of the same hue; `--drop-status-fills` removes them. The
+  kept: soft ones as they are, loud ones as muted tints of the same hue, the same
+  way in the cells and in their legend; `--drop-status-fills` removes them. The
   same goes for conditional formats that flag a state and for tab colours that
   group sheets. Titles stay where they are when the table cannot move.
 - openpyxl does not keep cached formula results: the copy recalculates when
