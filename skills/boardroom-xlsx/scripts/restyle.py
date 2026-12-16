@@ -617,6 +617,11 @@ def _status_fills_in(ws, d: dict) -> dict[tuple[int, int], str]:
     marks = {}
     # note rows too: a colour legend under the table must keep the colours it explains
     rows = [d["header"]] + [r for r, role in d["roles"].items() if role == "detail"] + list(d.get("note_rows", []))
+    band_rows = Counter()   # how many detail rows each colour covers as a band
+    for r in rows[1:]:
+        hs = [fill_hex(ws.cell(r, c)) for c in range(d["min_c"], d["max_c"] + 1)]
+        for h in {x for x in hs if x and hs.count(x) >= 2}:
+            band_rows[h] += 1
     for r in rows:
         filled, nonempty = {}, 0
         for c in range(d["min_c"], d["max_c"] + 1):
@@ -631,6 +636,20 @@ def _status_fills_in(ws, d: dict) -> dict[tuple[int, int], str]:
         band = n >= 2 and n >= 0.6 * max(nonempty, 1)
         for c, h in filled.items():
             if (not band or h != major) and not _too_dark(h):
+                marks[(r, c)] = h
+        # a loud colour over the figures of one detail row (yellow "input" rows in a budget)
+        # marks that row; zebra stripes and section bands repeat on many rows and are soft
+        if band and r != d["header"] and aggressive(major) and not _too_dark(major) and band_rows[major] <= 3:
+            for c, h in filled.items():
+                if h == major and (is_figure(ws.cell(r, c).value) or is_formula(ws.cell(r, c).value)):
+                    marks[(r, c)] = h
+    # input parameters above the table (a figure in a loud fill: "IPC 4 %")
+    for r in range(1, d["header"]):
+        for c in range(1, ws.max_column + 1):
+            cell = ws.cell(r, c)
+            h = fill_hex(cell)
+            year = isinstance(cell.value, int) and 1900 <= cell.value <= 2100   # a "2026" super-header
+            if h and aggressive(h) and not _too_dark(h) and not year and (is_num(cell.value) or is_formula(cell.value)):
                 marks[(r, c)] = h
     return marks
 
@@ -677,6 +696,11 @@ def status_colour(h: str) -> str:
 
 
 def _hex(color) -> str | None:
+    # legacy palette colours (indexed 2-63: 10 is pure red) count like their rgb value
+    if color is not None and getattr(color, "type", None) == "indexed":
+        from openpyxl.styles.colors import COLOR_INDEX
+        i = color.indexed
+        return COLOR_INDEX[i][-6:].upper() if isinstance(i, int) and 2 <= i < 64 else None
     if color is None or getattr(color, "type", None) != "rgb" or not isinstance(color.rgb, str):
         return None
     v = color.rgb[-6:].upper()
@@ -685,6 +709,8 @@ def _hex(color) -> str | None:
 
 def _rgb_set(color) -> str | None:
     """An rgb colour that is actually set (not the empty 00000000)."""
+    if color is not None and getattr(color, "type", None) == "indexed":
+        return _hex(color)
     if color is None or getattr(color, "type", None) != "rgb" or not isinstance(color.rgb, str):
         return None
     if color.rgb.upper() == "00000000":
@@ -724,6 +750,37 @@ def mute_conditional_formats(ws) -> tuple[int, int]:
             kept += 1
     ws.conditional_formatting = new
     return kept, dropped
+
+
+def fix_external_links(wb, path: str) -> None:
+    """
+    An external link saved by Excel may list several paths to the same book (alternate
+    URLs). openpyxl keeps the first one but the book still points at the id Excel used,
+    so the saved file will not open. Keep the path with that id.
+    """
+    import zipfile
+    from openpyxl.packaging.relationship import RelationshipList
+    from openpyxl.xml.functions import fromstring
+    try:
+        z = zipfile.ZipFile(path)
+    except (OSError, zipfile.BadZipFile):
+        return
+    rels = {}
+    for name in z.namelist():
+        if re.fullmatch(r"xl/externalLinks/_rels/externalLink\d+\.xml\.rels", name):
+            rels[name] = list(RelationshipList.from_tree(fromstring(z.read(name))))
+    for link in getattr(wb, "_external_links", []):
+        book, kept = link.externalBook, link.file_link
+        if book is None or kept is None or book.id == kept.Id:
+            continue
+        for lst in rels.values():
+            if any(r.Id == kept.Id and r.Target == kept.Target for r in lst):
+                used = next((r for r in lst if r.Id == book.id), None)
+                if used is not None:
+                    link.file_link = used
+                break
+        if link.file_link.Id != book.id:
+            book.id = link.file_link.Id
 
 
 def mute_tab_colours(wb, original: dict, skip: set[str]) -> int:
@@ -949,6 +1006,40 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
             col_dec[c_orig] = dec
         return col_dec[c_orig]
 
+    # models laid out by rows (months across, one unit per row: hours, %, MW, EUR/MWh):
+    # each row has one format and the rows differ, so a per-column format would round
+    # 168.7 EUR/MWh to 169. Then each row keeps its own decimals.
+    row_dec: dict[int, tuple[bool, int]] = {}
+    if per_col:
+        for r in range(header + 1, d["last_data"] + 1):
+            votes = Counter()
+            for c in amount_cols:
+                f, is_date = orig_fmt.get((r, c), ("General", False))
+                v = ws.cell(R(r), C(c)).value
+                first = f.split(";")[0]
+                if is_date or f == "General" or not (is_num(v) or is_formula(v)) or not re.search(r"0", first):
+                    continue
+                m = re.search(r"\.(0+)", first)
+                votes[("%" in first, len(m.group(1)) if m else 0)] += 1
+            if sum(votes.values()) >= 2:
+                key, n = votes.most_common(1)[0]
+                if n >= 0.9 * sum(votes.values()):
+                    row_dec[r] = key
+        # three or more row formats: a model by rows, not a sloppy table (0 vs 2 decimals)
+        if len(set(row_dec.values())) < 3:
+            row_dec = {}
+
+    def row_format(r_orig: int, k: str) -> str | None:
+        key = row_dec.get(r_orig)
+        if key is None or k not in ("amount", "amount2", "amount3", "rate", "percent"):
+            return None
+        pct, n = key
+        if pct != (k == "percent"):
+            return None
+        z = "0." + "0" * n if n else "0"
+        body = (z + "%") if pct else ("#,##" + z)
+        return f'{body};({body});"–"'
+
     def amount_for(c_orig: int) -> str:
         # The table rule (whole units for large amounts) stands, with two exceptions taken
         # from the column's own format: 3+ decimals are kept (rounding would hide a spread
@@ -995,6 +1086,9 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
                             cell.alignment = cs.ALIGN_RIGHT
                     else:
                         cs.style_body_cell(cell, k)
+                        rf = row_format(r_orig, k)
+                        if rf:
+                            cell.number_format = rf
                 else:
                     lvl = 1 if (in_section and role == "detail" and c == b_labels[0]) else 0
                     cs.style_body_cell(cell, "label", indent_level=lvl)
@@ -1170,6 +1264,10 @@ def main() -> None:
 
     spec_all = json.load(open(opts.spec, encoding="utf-8")) if opts.spec else {}
     wb = load_workbook(opts.path, keep_vba=feats["macros"])
+    # an external link saved by Excel may list several paths to the same book (alternate
+    # URLs); openpyxl keeps only the first but leaves the book pointing at another id, and
+    # Excel then refuses to open the file. Point the book at the path that is kept.
+    fix_external_links(wb, opts.path)
     # cached formula results (when the file was last saved by Excel) help type formula columns
     wb_vals = load_workbook(opts.path, data_only=True)
     print(f"Restyling {os.path.basename(opts.path)} → {os.path.basename(out)} (theme: {opts.theme})")

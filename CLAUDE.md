@@ -54,6 +54,16 @@ docs/                               README images (rendered from examples)
   are styled in place). Fills darker than #606060 are never status marks.
 - Side-by-side statements without Excel tables: `side_by_side_groups()` splits on the
   repeated header (2+ values shared by every group). A typed "-" counts as zero.
+- Models laid out by rows (one unit per row): when 3+ rows each have their own uniform
+  format, each row keeps its decimals (`row_format()`), not the column's.
+- A loud band on at most 3 detail rows (yellow input rows) and loud-filled figures above
+  the header (input parameters, not years) are status marks. Indexed (legacy palette)
+  colours count like their rgb value (`_hex()`).
+- openpyxl keeps only the first path of an external link saved with alternate URLs and
+  the file then will not open in Excel: `fix_external_links()` keeps the path Excel used.
+  After any change, open the outputs in Excel, not only in openpyxl.
+- Real-world test file used for 0.1.7: a plant budget by rows (months across, units in a
+  column, yellow input rows, an external link with alternate paths, an image).
 - Real-world test file used for 0.1.6: 22 sheets of statutory statements (assets |
   liabilities | P&L side by side, merged cells, multi-line title blocks).
 - Real-world test file used for 0.1.5: 13 sheets of gas price series (~16,000 rows, a
