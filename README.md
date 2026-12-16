@@ -75,7 +75,7 @@ Copy `skills/boardroom-xlsx` into the agent's skills folder.
 
 ### Requirements
 
-- Python 3.9+ and `openpyxl` (`pip install openpyxl`).
+- Python 3.9+, `openpyxl` and `pillow` (`pip install openpyxl pillow`; Pillow keeps pictures).
 - Optional, for the visual check: LibreOffice (`soffice`) and poppler (`pdftoppm`).
 
 ## Use
@@ -115,19 +115,20 @@ links with alternate paths, chart sheets in front of the worksheets, daily logs 
 repeat the same block every day, bills of quantities with a cover page, KPI templates by month), and check that the damage detector catches damage:
 
 ```
-pip install openpyxl
+pip install openpyxl pillow
 python tests/make_fixtures.py
 python tests/run_tests.py
 ```
 
 ## Limitations
 
-- openpyxl does not preserve **charts, images, pivot tables, slicers, sparklines,
-  extended conditional formats or dynamic array formulas** (it turns spilling
+- openpyxl does not preserve **charts, shapes and text boxes, pivot tables, slicers,
+  sparklines, extended conditional formats or dynamic array formulas** (it turns spilling
   ranges into fixed ones). The restyle stops if it finds them, unless
   you pass `--force` (they are then missing from the copy). Claude will tell you
   and offer alternatives. Drop-down lists that point to another sheet (which
-  openpyxl also drops) are written back automatically.
+  openpyxl also drops) are written back automatically. Pictures such as logos are
+  kept when Pillow is installed, and the integrity check verifies that none is lost.
 - Tables are only moved to B6 when no reference can break (no cross-sheet,
   absolute or named references, no drop-down list fed from them). Otherwise the
   style is applied in place. An autofilter moves with its table.

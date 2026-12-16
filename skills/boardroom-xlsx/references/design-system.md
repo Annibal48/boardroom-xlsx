@@ -166,10 +166,12 @@ Chart series: `#262626`, `#6B6B6B`, `#A6A6A6`, `#D0D0D0`.
 | Date        | `dd/mm/yyyy`                      | 15/12/2026      |
 | Month       | `mmm-yy`                          | Dec-26          |
 | Integer     | `0;-0;"–"`                        | 65088 · 11 · –  |
+| Quantity    | `#,##0;(#,##0);"–"`               | 1,500 · 4 · –   |
 | Rate        | `#,##0.0000`                      | 1.0850          |
 
 - Integers are identifiers, periods and counts (document numbers, `Periodo`,
-  `Nº líneas`): no thousands separator, no decimals. Rates are exchange rates
+  `Nº líneas`): no thousands separator, no decimals. Quantities (`Cantidad`, `Qty`,
+  `Units`) holding only whole numbers show no decimals. Rates are exchange rates
   and coefficients. Each column gets one kind, judged by what it holds; a text
   column stays left-aligned wherever it sits.
 - Excel localises separators automatically (a Spanish Excel shows `1.240`).

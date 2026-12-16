@@ -38,7 +38,7 @@ When it guesses wrong, pass a spec (JSON) per sheet:
     "subtotal_rows": [10, 18],
     "grand_rows": [22],
     "total_cols": ["N"],          # original column letters
-    "column_kinds": {"E": "integer", "G": "text"},  # text|date|integer|rate|amount|mixed
+    "column_kinds": {"E": "integer", "G": "text"},  # text|date|integer|quantity|rate|amount|mixed
     "note_rows": [24],
     "single_table": false,        # true = do not look for further tables below the main one
     "decimals": 0,
@@ -46,9 +46,10 @@ When it guesses wrong, pass a spec (JSON) per sheet:
   }
 }
 
-openpyxl does not keep charts, images, pivot tables, slicers, sparklines, extended
-conditional formats or dynamic arrays (spilling ranges become fixed). If the file has
-any, the script stops unless --force is given (they would be lost in the copy).
+openpyxl does not keep charts, shapes and text boxes, pivot tables, slicers, sparklines,
+extended conditional formats or dynamic arrays (spilling ranges become fixed). If the
+file has any, the script stops unless --force is given (they would be lost in the copy).
+Pictures (logos) are kept when Pillow is installed (pip install pillow).
 """
 from __future__ import annotations
 
@@ -72,7 +73,8 @@ from openpyxl.worksheet.table import TableStyleInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import corporate_style as cs  # noqa: E402
-from audit import FEATURE_LABELS, LOST_FEATURES, aggressive, ext_validations, is_form_sheet, package_features  # noqa: E402
+from audit import (FEATURE_LABELS, LOST_FEATURES, aggressive, drawing_objects, ext_validations,  # noqa: E402,F401
+                   is_form_sheet, lost_features, package_features, pictures_kept)
 
 # openpyxl writes numbers with "%.16g", which drops the 17th digit some doubles need
 # (21889612.099999998 is saved as 21889612.1). repr() round-trips exactly.
@@ -118,6 +120,9 @@ TOTAL_COL_RE = re.compile(r"^\s*(total|fy|ytd|año|year|acumulado|full year)\b",
 # Integer columns that are identifiers, not quantities: no thousands separator, no decimals.
 CODE_RE = re.compile(r"(^|[^A-Za-z])(n[ºo°]|num|número|numero|number|id|code|c[oó]digo|ref|periodo|period|"
                      r"año|year|mes|month|ejercicio|línea|linea|line)([^A-Za-z]|$)", re.I)
+# quantities: whole numbers of units, never shown with decimals ("1,00 ud")
+QTY_RE = re.compile(r"(^|[^A-Za-z])(cantidad|cant|quantity|qty|uds?|unidades|units|pcs|pieces|piezas|"
+                    r"headcount|plantilla|personas)([^A-Za-z.]|\.|$)", re.I)
 RATE_RE = re.compile(r"(^|[^A-Za-z])(cambio|tipo de cambio|fx|rate|exchange|tasa|coef|coeficiente|factor)([^A-Za-z]|$)", re.I)
 AMOUNT_RE = re.compile(r"importe|amount|saldo|balance|total|precio|price|coste|cost|valor|value|eur|usd|"
                        r"débito|debito|crédito|credito|debit|credit|neto|net", re.I)
@@ -372,6 +377,9 @@ def column_kinds(cells: dict, cached: dict, header: int, last_r: int, cols: list
         elif nums and all(float(v).is_integer() for v in nums) and CODE_RE.search(head) \
                 and not AMOUNT_RE.search(head):
             kinds[c] = "integer"
+        elif nums and all(float(v).is_integer() for v in nums) and QTY_RE.search(head) \
+                and not AMOUNT_RE.search(head):
+            kinds[c] = "quantity"
         elif nums and RATE_RE.search(head) and max(abs(v) for v in nums) < 1000:
             kinds[c] = "rate"
         else:
@@ -1458,7 +1466,7 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
         ck = kinds.get(c_orig, "amount")
         if is_date or ck == "date":
             return "date"
-        if ck in ("integer", "rate", "mixed"):
+        if ck in ("integer", "quantity", "rate", "mixed"):
             return ck
         if "%" in f or (row_label and "%" in row_label) or c_orig in pcts:
             return "percent"
@@ -1746,7 +1754,7 @@ def main() -> None:
 
     cs.use_theme(opts.theme)
     feats = package_features(opts.path)
-    lost = [f"{feats[k]} {FEATURE_LABELS[k]}" for k in LOST_FEATURES if feats.get(k)]
+    lost = lost_features(feats)
     if lost and not opts.force:
         sys.exit(f"Stopped: the file contains {', '.join(lost)}, which openpyxl would drop. "
                  f"Re-run with --force to restyle a copy without them, or style it manually.")
@@ -1829,6 +1837,14 @@ def integrity_check(src: str, out: str) -> list[str]:
     import zipfile
     from openpyxl.formula.translate import Translator
     problems = []
+    if pictures_kept():   # logos and pictures must survive the copy
+        def n_pictures(path):
+            with zipfile.ZipFile(path) as z:
+                return sum(drawing_objects(z.read(n).decode("utf-8", "ignore"))[0] for n in z.namelist()
+                           if n.startswith("xl/drawings/") and n.endswith(".xml") and "/_rels/" not in n)
+        before, after = n_pictures(src), n_pictures(out)
+        if after < before:
+            problems.append(f"{before - after} of {before} picture(s) lost")
     a = load_workbook(src)
     b = load_workbook(out)
     if a.sheetnames != b.sheetnames:

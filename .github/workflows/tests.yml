@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install openpyxl
+      - run: pip install openpyxl pillow
       - name: Build fixtures
         run: python tests/make_fixtures.py
       - name: Run tests

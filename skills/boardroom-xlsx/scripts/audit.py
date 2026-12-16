@@ -60,14 +60,45 @@ def _is_number(v) -> bool:
 
 
 FEATURE_LABELS = {
-    "charts": "chart(s)", "images": "image(s)", "pivots": "pivot table part(s)", "slicers": "slicer(s)",
+    "charts": "chart(s)", "images": "picture(s)", "pivots": "pivot table part(s)", "slicers": "slicer(s)",
     "ext_validations": "drop-down list(s) stored as Excel 2010 extensions",
     "ext_cond_formats": "conditional format(s) stored as Excel 2010 extensions",
     "sparklines": "sparkline group(s)",
+    "shapes": "shape(s) or text box(es)",
     "dynamic_arrays": "dynamic array formula(s) (spilling ranges; openpyxl turns them into fixed arrays)",
 }
 # openpyxl drops these and restyle.py cannot rebuild them: it stops unless --force.
-LOST_FEATURES = ("charts", "images", "pivots", "slicers", "ext_cond_formats", "sparklines", "dynamic_arrays")
+# Pictures (logos) are kept when Pillow is installed; shapes and text boxes never are.
+LOST_FEATURES = ("charts", "images", "shapes", "pivots", "slicers", "ext_cond_formats", "sparklines", "dynamic_arrays")
+_ANCHOR_RE = re.compile(r"<(?:\w+:)?(?:twoCellAnchor|oneCellAnchor|absoluteAnchor)\b.*?</(?:\w+:)?(?:twoCellAnchor|oneCellAnchor|absoluteAnchor)>", re.S)
+_FIRST_RE = re.compile(r"<(?:\w+:)?(from|to|pos|ext|clientData|pic|graphicFrame|sp|grpSp|cxnSp|contentPart)\b")
+
+
+def pictures_kept() -> bool:
+    """openpyxl reads pictures back only through Pillow; without it they are dropped."""
+    try:
+        import PIL  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def drawing_objects(xml: str) -> tuple[int, int]:
+    """(pictures, shapes) anchored in one drawing part; charts are counted apart."""
+    pics = shapes = 0
+    for a in _ANCHOR_RE.finditer(xml):
+        kinds = [m.group(1) for m in _FIRST_RE.finditer(a.group(0))]
+        obj = next((k for k in kinds if k not in ("from", "to", "pos", "ext", "clientData")), None)
+        if obj == "pic":
+            pics += 1
+        elif obj in ("sp", "grpSp", "cxnSp", "contentPart"):
+            shapes += 1
+    return pics, shapes
+
+
+def lost_features(feats: dict) -> list[str]:
+    return [f"{feats[k]} {FEATURE_LABELS[k]}" for k in LOST_FEATURES
+            if feats.get(k) and not (k == "images" and pictures_kept())]
 
 
 def package_features(path: str) -> dict:
@@ -77,7 +108,7 @@ def package_features(path: str) -> dict:
     sheet, extended conditional formats, sparklines). restyle.py rebuilds the
     drop-down lists; the rest would be lost.
     """
-    feats = {"charts": 0, "images": 0, "pivots": 0, "macros": False, "slicers": 0,
+    feats = {"charts": 0, "images": 0, "shapes": 0, "pivots": 0, "macros": False, "slicers": 0,
              "ext_validations": 0, "ext_cond_formats": 0, "sparklines": 0, "dynamic_arrays": 0}
     try:
         with zipfile.ZipFile(path) as z:
@@ -85,8 +116,10 @@ def package_features(path: str) -> dict:
             for n in z.namelist():
                 if n.startswith("xl/charts/chart"):
                     feats["charts"] += 1
-                elif n.startswith("xl/media/"):
-                    feats["images"] += 1
+                elif n.startswith("xl/drawings/") and n.endswith(".xml") and "/_rels/" not in n:
+                    pics, shapes = drawing_objects(z.read(n).decode("utf-8", "ignore"))
+                    feats["images"] += pics
+                    feats["shapes"] += shapes
                 elif n.startswith("xl/pivotTables/"):
                     feats["pivots"] += 1
                 elif n.startswith("xl/slicers/"):
@@ -424,7 +457,7 @@ def main() -> None:
     print(f"# Boardroom XLSX audit — {report['file']}\n")
     print(f"**Overall score: {report['score']}/100**  (85+ presentable · <60 needs a full restyle)\n")
     p = report["package"]
-    lost = [f"{p[k]} {FEATURE_LABELS[k]}" for k in LOST_FEATURES if p.get(k)]
+    lost = lost_features(p)
     if lost:
         print(f"> Contains {', '.join(lost)}. openpyxl does not preserve these, so restyle.py stops: "
               f"restyle a copy without them (--force) and re-add them, or apply the style manually in Excel.\n")

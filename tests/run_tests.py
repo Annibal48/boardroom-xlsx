@@ -227,6 +227,34 @@ def kpi_by_month():
 
 
 @test
+def pictures_are_kept():
+    p = subprocess.run([sys.executable, os.path.join(SCRIPTS, "restyle.py"), os.path.join(FIX, "logo.xlsx"),
+                        "-o", os.path.join(TMP, "logo_out.xlsx")],     # no --force: a picture is no reason to stop
+                       capture_output=True, text=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert p.returncode == 0 and "Integrity check passed" in p.stdout, p.stdout[-600:] + p.stderr[-600:]
+    assert len(load_workbook(os.path.join(TMP, "logo_out.xlsx"))["Report"]._images) == 1, "the logo is kept"
+
+
+@test
+def integrity_catches_lost_picture():
+    restyle.TRACE.clear()
+    src = os.path.join(FIX, "logo.xlsx")
+    dst = os.path.join(TMP, "logo_nopic.xlsx")
+    wb = load_workbook(src)
+    wb["Report"]._images = []
+    wb.save(dst)
+    assert any("picture(s) lost" in p for p in restyle.integrity_check(src, dst))
+
+
+@test
+def whole_quantities_without_decimals():
+    _, out, _, _ = run("bill_of_quantities")
+    ws = load_workbook(out)["BoQ"]
+    q = [c for c in ws._cells.values() if c.value == 1 and c.column_letter != "A"]
+    assert q and all(c.number_format == restyle.cs.FMT["quantity"] for c in q), {c.number_format for c in q}
+
+
+@test
 def examples_score_100():
     for theme in ("slate", "mono"):
         out = os.path.join(TMP, f"after_{theme}.xlsx")

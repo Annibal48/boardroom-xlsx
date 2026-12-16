@@ -78,11 +78,12 @@ FMT = {
     "date": "dd/mm/yyyy",
     "month": "mmm-yy",
     "integer": '0;-0;"–"',
+    "quantity": '#,##0;(#,##0);"–"',          # whole quantities (units, pieces, headcount)
     "rate": "#,##0.0000",
     "label": "General",
     "text": "General",
 }
-NUMERIC_KINDS = {"amount", "amount2", "amount3", "thousands", "percent", "multiple", "integer", "rate"}
+NUMERIC_KINDS = {"amount", "amount2", "amount3", "thousands", "percent", "multiple", "integer", "quantity", "rate"}
 NO_FILL = PatternFill(fill_type=None)
 NO_BORDER = Border()
 

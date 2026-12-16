@@ -36,7 +36,10 @@ docs/                               README images (rendered from examples)
   (`restyle.py` writes `<name>_boardroom.xlsx` by default and refuses to overwrite).
   The only exceptions are logged: emoji removal, and `--case` (opt-in: headers and
   section/total labels only, never data cells or cells that formulas use as keys).
-- openpyxl drops charts, images, pivots, slicers, sparklines, x14 conditional formats and
+- openpyxl keeps pictures only through Pillow (`audit.pictures_kept()`); `integrity_check()`
+  counts them before and after. Shapes and text boxes (drawing anchors that are not
+  pictures, `audit.drawing_objects()`) are always lost.
+- openpyxl drops charts, shapes, pivots, slicers, sparklines, x14 conditional formats and
   dynamic arrays (`xl/metadata.xml` + `cm=`):
   `restyle.py` must keep stopping unless `--force`. x14 drop-down lists are rebuilt
   (`audit.ext_validations()` + `restore_ext_validations()`).
@@ -114,6 +117,8 @@ docs/                               README images (rendered from examples)
   formulas that return long wrapped text (=CHOOSE(month, comments…)) wrap on the left.
   A text column right after a figure column starts one indent in.
 - Input parameters above the table may be in a theme colour (`fill_hex(theme=True)`).
+- Quantity columns (`QTY_RE`: Cantidad, Qty, Units…) holding only whole numbers use the
+  `quantity` format (no decimals); with any fraction they follow the table's decimals.
 - Real-world test file used for 0.2.3: a monthly plant KPI template (one wide table by
   months, the whole table on a pale background, a hidden helper value, the month to
   report typed in a theme orange, comments pulled in by CHOOSE).
@@ -157,7 +162,7 @@ docs/                               README images (rendered from examples)
 ## Verify after every change
 
 ```bash
-pip install openpyxl            # LibreOffice + poppler needed for render.py
+pip install openpyxl pillow     # LibreOffice + poppler needed for render.py
 S=skills/boardroom-xlsx/scripts
 python3 tests/make_fixtures.py && python3 tests/run_tests.py # expect "N/N passed"
 python3 examples/make_before.py

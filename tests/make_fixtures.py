@@ -26,6 +26,7 @@ Each fixture reproduces the layout that caused the fault, not the original data:
     kpi_by_month     one wide table, Actual | Budget | Comments for every month; the whole
                      table on a pale background in two near-identical shades; a helper
                      value in white; the month to report typed in a theme orange
+    logo             a picture (a company logo) above a small table; needs Pillow
 """
 import os
 import re
@@ -507,9 +508,28 @@ def kpi_by_month():
     return save(wb, "kpi_by_month")
 
 
+def logo():
+    import io
+    from openpyxl.drawing.image import Image
+    from PIL import Image as PILImage
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Report"
+    buf = io.BytesIO()
+    PILImage.new("RGB", (120, 40), (31, 58, 95)).save(buf, format="PNG")
+    buf.seek(0)
+    ws.add_image(Image(buf), "F1")
+    ws["A1"] = "Monthly report"
+    ws["A3"], ws["B3"] = "Item", "Amount"
+    for r, (k, v) in enumerate([("Sales", 1200.5), ("Costs", -800.25), ("Margin", "=B4+B5")], 4):
+        ws.cell(r, 1, k)
+        ws.cell(r, 2, v)
+    return save(wb, "logo")
+
+
 BUILDERS = [key_bands, stacked_headers, symbols, checklist, by_rows, statements, precision,
             xfd_rows, dark_fills, external_link, chart_sheet, daily_log,
-            bill_of_quantities, kpi_by_month]
+            bill_of_quantities, kpi_by_month, logo]
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)

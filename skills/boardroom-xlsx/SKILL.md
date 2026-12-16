@@ -13,7 +13,7 @@ when the user asks for no colour, black and white, or greyscale. The full specif
 `references/design-system.md`; the catalogue of defects is in
 `references/anti-patterns.md`. Read both before the first edit in a session.
 
-Scripts (Python 3 + openpyxl; `pip install openpyxl`):
+Scripts (Python 3 + openpyxl and Pillow; `pip install openpyxl pillow`):
 
 | Script | What it does |
 |--------|--------------|
@@ -29,11 +29,12 @@ Resolve paths relative to this SKILL.md's folder.
 1. **Work on a copy.** Never overwrite the user's file. `restyle.py` refuses to.
 2. **Audit first.** Run `audit.py` and summarise the findings in plain words:
    score per sheet and the 3–5 issues that matter most. If the package line says
-   the file has charts, images, pivot tables, slicers, sparklines, extended
+   the file has charts, shapes or text boxes, pivot tables, slicers, sparklines, extended
    conditional formats or dynamic array formulas (spilling ranges), tell the user that the automated restyle would drop them
    and offer to (a) restyle a copy without them (`--force`), or (b) give
    step-by-step instructions to apply the style in Excel. Drop-down lists stored
    as Excel 2010 extensions are not a blocker: `restyle.py` writes them back.
+   Pictures (logos) are not a blocker either when Pillow is installed: they are kept.
    Tell apart a **report** (title, sections, totals) from a **working file**
    (a long listing with status colours, drop-downs, helper columns): for a
    working file, say up front that the colours that mean something stay.
