@@ -20,7 +20,6 @@ Each fixture reproduces the layout that caused the fault, not the original data:
 """
 import os
 import re
-import shutil
 import zipfile
 
 from openpyxl import Workbook
@@ -279,7 +278,7 @@ def external_link():
             s = data.decode("utf-8")
             s = s.replace("</sheets>", '</sheets><externalReferences><externalReference r:id="rId99"/>'
                                        "</externalReferences>")
-            if 'xmlns:r=' not in s.split(">", 2)[1]:
+            if 'xmlns:r=' not in re.search(r"<workbook\b[^>]*>", s).group(0):
                 s = s.replace("<workbook ", '<workbook xmlns:r="http://schemas.openxmlformats.org/'
                                             'officeDocument/2006/relationships" ', 1)
             data = s.encode("utf-8")
@@ -322,8 +321,9 @@ BUILDERS = [key_bands, stacked_headers, symbols, checklist, by_rows, statements,
             xfd_rows, dark_fills, external_link]
 
 if __name__ == "__main__":
-    if os.path.isdir(OUT):
-        shutil.rmtree(OUT)
-    os.makedirs(OUT)
+    os.makedirs(OUT, exist_ok=True)
+    for old in os.listdir(OUT):       # files only: synced folders may refuse rmdir
+        if old.endswith(".xlsx"):
+            os.remove(os.path.join(OUT, old))
     for build in BUILDERS:
         print("built", os.path.relpath(build(), HERE))
