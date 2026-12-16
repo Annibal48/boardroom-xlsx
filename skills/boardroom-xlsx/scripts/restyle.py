@@ -151,6 +151,17 @@ def clean_text(v, do_case: bool):
     return sentence_case(v2) if do_case else v2
 
 
+def stored(ws) -> list:
+    """The cells the sheet actually holds, in row order. ws.iter_rows() walks the whole
+    used rectangle and creates every cell it visits: a row formatted out to column XFD
+    turns a few hundred cells into a million."""
+    return [ws._cells[k] for k in sorted(ws._cells)]
+
+
+def last_value_col(ws) -> int:
+    return max((c for (_, c), cell in ws._cells.items() if cell.value is not None), default=1)
+
+
 def fill_hex(cell) -> str | None:
     f = cell.fill
     if f is None or f.fill_type != "solid" or f.fgColor is None or f.fgColor.type != "rgb":
@@ -235,10 +246,9 @@ def shift_blockers(wb, ws) -> str | None:
     for other in wb.worksheets:
         if other is ws:
             continue
-        for row in other.iter_rows():
-            for c in row:
-                if is_formula(c.value) and pat.search(c.value):
-                    return f"referenced from sheet '{other.title}'"
+        for c in stored(other):
+            if is_formula(c.value) and pat.search(c.value):
+                return f"referenced from sheet '{other.title}'"
         for dv in other.data_validations.dataValidation:
             if any(f and pat.search("=" + f) for f in (dv.formula1, dv.formula2)):
                 return f"source of a drop-down list in sheet '{other.title}'"
@@ -254,10 +264,9 @@ def shift_blockers(wb, ws) -> str | None:
         return "has data validation"
     if ws.tables:
         return "has Excel tables"
-    for row in ws.iter_rows():
-        for c in row:
-            if is_formula(c.value) and ("!" in c.value or "$" in c.value or "[" in c.value):
-                return "has absolute or cross-sheet references"
+    for c in stored(ws):
+        if is_formula(c.value) and ("!" in c.value or "$" in c.value or "[" in c.value):
+            return "has absolute or cross-sheet references"
     return None
 
 
@@ -288,7 +297,11 @@ def find_secondary_tables(cells: dict, row_cells: dict, header: int, max_r: int)
         nxt = next((rr for rr in range(h + 1, max_r + 1) if row_cells.get(rr)), None)
         figures_below = nxt is not None and any(
             is_num(cells[(nxt, c)].value) or is_formula(cells[(nxt, c)].value) for c in row_cells[nxt])
-        if len(vals) >= 2 and all(is_text(v) for v in vals) and figures_below:
+        # a header stands over figures (a section label "INGRESOS | REVENUES" covers only the
+        # label columns: the figures of the next row are all to its right)
+        over = nxt is not None and any(
+            c in cols for c in row_cells[nxt] if is_num(cells[(nxt, c)].value) or is_formula(cells[(nxt, c)].value))
+        if len(vals) >= 2 and all(is_text(v) for v in vals) and figures_below and over:
             found.append({"title_row": title, "header": h})
             r = h + 2
         else:
@@ -370,6 +383,21 @@ def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached:
                 return True
         return False
 
+    def key_band(r):
+        # a loud fill across the label and figures of a row of formulas marks a key result
+        # (EBITDA, net profit): style it as a subtotal, not as a coloured line
+        cols = row_cells.get(r, [])
+        fills = [fill_hex(cells[(r, c)]) for c in cols]
+        figs = [cells[(r, c)].value for c in cols if c in num_cols and is_figure(cells[(r, c)].value)]
+        if len(cols) < 3 or not figs:
+            return False
+        h, n = Counter(f for f in fills if f).most_common(1)[0] if any(fills) else (None, 0)
+        if not (h and n >= 0.6 * len(cols) and aggressive(h) and not _too_dark(h)):
+            return False
+        # results (formulas) under any loud band; typed figures only under a strong dark band
+        # (a highlighter yellow over typed figures marks inputs, kept as a status colour)
+        return sum(1 for v in figs if is_formula(v)) >= 0.8 * len(figs) or not _bright(h)
+
     roles = {}
     to_orig = lambda key: set(spec.get(key, []))  # noqa: E731
     sec_s, sub_s, grand_s = to_orig("section_rows"), to_orig("subtotal_rows"), to_orig("grand_rows")
@@ -392,6 +420,8 @@ def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached:
             total_rows.append(r)
         elif lb and not has_figures(r):
             roles[r] = "section"
+        elif key_band(r):
+            roles[r] = "subtotal"
         else:
             roles[r] = "detail"
     if not explicit and total_rows:
@@ -453,7 +483,7 @@ def side_by_side_groups(cells: dict, row_cells: dict, header: int, max_r: int) -
 
 
 def detect(ws, spec: dict, cached: dict | None = None, _groups: list | None = None) -> dict | None:
-    cells = {(c.row, c.column): c for row in ws.iter_rows() for c in row if c.value is not None and str(c.value).strip() != ""}
+    cells = {(c.row, c.column): c for c in stored(ws) if c.value is not None and str(c.value).strip() != ""}
     if not cells:
         return None
     sheet_max_r = max(r for r, _ in cells)
@@ -490,6 +520,29 @@ def detect(ws, spec: dict, cached: dict | None = None, _groups: list | None = No
             if textish >= 0.6 * len(vals) and any(is_num(v) or is_formula(v) for v in below):
                 header = r
                 break
+        # stacked headers (Q1 Q1 Q1 / Forecast… / 2027 / January…): a header whose values
+        # repeat is a super-header; the real one is the next wide header-like row below it
+        while header is not None:
+            seen = Counter(str(cells[(header, c)].value) for c in row_cells[header])
+            span = [c for c in row_cells[header]
+                    if is_text(cells[(header, c)].value) and seen[str(cells[(header, c)].value)] > 1]
+            if len(span) < 0.5 * len(row_cells[header]):
+                break
+            lo, hi = min(span), max(span)
+            nxt = None
+            for rr in range(header + 1, min(header + 4, max_r) + 1):
+                cols = [c for c in row_cells.get(rr, []) if lo <= c <= hi]   # parameters at the left do not count
+                if not cols:
+                    continue
+                vs = [cells[(rr, c)].value for c in cols]
+                if any(is_num(v) and not (1990 <= v <= 2100) or is_formula(v) for v in vs):
+                    break
+                if len(cols) >= max(2, 0.6 * len(span)) and all(is_text(v) or is_num(v) for v in vs):
+                    nxt = rr
+                    break
+            if nxt is None:
+                break
+            header = nxt
     if header is None:
         return {"table": False, "min_r": min_r, "max_r": max_r, "min_c": min_c, "max_c": max_c}
 
@@ -584,7 +637,7 @@ def referenced_cells(wb, ws) -> set[str]:
     """Single cells of `ws` that some formula points to (current coordinates, e.g. 'F4')."""
     refs = set()
     for other in wb.worksheets:
-        for row in other.iter_rows():
+        for row in [stored(other)]:
             for c in row:
                 if not is_formula(c.value):
                     continue
@@ -635,23 +688,31 @@ def _status_fills_in(ws, d: dict) -> dict[tuple[int, int], str]:
         major, n = Counter(filled.values()).most_common(1)[0]
         band = n >= 2 and n >= 0.6 * max(nonempty, 1)
         for c, h in filled.items():
-            if (not band or h != major) and not _too_dark(h):
+            v = ws.cell(r, c).value
+            year = isinstance(v, int) and 1900 <= v <= 2100 and r <= d["header"] and aggressive(h)
+            if (not band or h != major) and not _too_dark(h) and not year:
                 marks[(r, c)] = h
         # a loud colour over the figures of one detail row (yellow "input" rows in a budget)
         # marks that row; zebra stripes and section bands repeat on many rows and are soft
-        if band and r != d["header"] and aggressive(major) and not _too_dark(major) and band_rows[major] <= 3:
+        if band and r != d["header"] and aggressive(major) and _bright(major) and band_rows[major] <= 3:
             for c, h in filled.items():
-                if h == major and (is_figure(ws.cell(r, c).value) or is_formula(ws.cell(r, c).value)):
+                v = ws.cell(r, c).value
+                if h == major and is_figure(v) and not is_formula(v):   # typed inputs, not results
                     marks[(r, c)] = h
     # input parameters above the table (a figure in a loud fill: "IPC 4 %")
     for r in range(1, d["header"]):
-        for c in range(1, ws.max_column + 1):
+        for c in range(1, last_value_col(ws) + 1):
             cell = ws.cell(r, c)
             h = fill_hex(cell)
             year = isinstance(cell.value, int) and 1900 <= cell.value <= 2100   # a "2026" super-header
             if h and aggressive(h) and not _too_dark(h) and not year and (is_num(cell.value) or is_formula(cell.value)):
                 marks[(r, c)] = h
     return marks
+
+
+def _bright(h: str) -> bool:
+    """Highlighter colours (yellow, light green) mark inputs; strong dark bands are structure."""
+    return max(int(h[i:i + 2], 16) for i in (0, 2, 4)) >= 0xD9
 
 
 def _too_dark(h: str) -> bool:
@@ -820,17 +881,15 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
 
     # 2. snapshot original formats (needed to choose number kinds)
     orig_fmt = {}
-    for row in ws.iter_rows():
-        for c in row:
-            if c.value is not None:
-                orig_fmt[(c.row, c.column)] = (c.number_format or "General", c.is_date)
+    for c in stored(ws):
+        if c.value is not None:
+            orig_fmt[(c.row, c.column)] = (c.number_format or "General", c.is_date)
 
     emoji_cells = 0
-    for row in ws.iter_rows():
-        for c in row:
-            if is_text(c.value) and cs.has_emoji(c.value):
-                c.value = cs.strip_emoji(c.value)
-                emoji_cells += 1
+    for c in stored(ws):
+        if is_text(c.value) and cs.has_emoji(c.value):
+            c.value = cs.strip_emoji(c.value)
+            emoji_cells += 1
     if emoji_cells:
         log.append(f"removed emojis from {emoji_cells} cell(s)")
 
@@ -857,12 +916,22 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     if ws.tables:
         log.append(f"cleared the built-in style of {len(ws.tables)} Excel table(s)")
     case_changes = []
-    for row in ws.iter_rows(min_row=1, max_row=d["max_r"], min_col=1, max_col=max(d["max_c"], ws.max_column)):
+    # the used range up to the last column with a value, plus any stored cell beyond it
+    # (rows formatted out to column XFD hold styles there, not data)
+    body_font, plain = cs.font("body"), Alignment()
+    right = max(d["max_c"], last_value_col(ws))
+    beyond = [c for c in stored(ws) if c.column > right and c.row <= d["max_r"]]
+    for row in ws.iter_rows(min_row=1, max_row=d["max_r"], min_col=1, max_col=right):
         for c in row:
-            c.font = cs.font("body")
+            c.font = body_font
             c.fill = cs.NO_FILL
             c.border = cs.NO_BORDER
-            c.alignment = Alignment()
+            c.alignment = plain
+    for c in beyond:
+        c.font = body_font
+        c.fill = cs.NO_FILL
+        c.border = cs.NO_BORDER
+        c.alignment = plain
     for r in range(1, d["max_r"] + 1):
         if ws.row_dimensions[r].height:
             ws.row_dimensions[r].height = None
@@ -894,7 +963,7 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     blocker = None if opts.shift else "--no-shift"
     # the title block is rewritten as up to 3 single-cell lines; anything richer stays put
     complex_title = len(title_lines) > 3 or any(
-        sum(1 for c in range(1, ws.max_column + 1) if ws.cell(r, c).value is not None) > 1
+        sum(1 for c in range(1, last_value_col(ws) + 1) if ws.cell(r, c).value is not None) > 1
         for r, _ in title_lines)
     blocker = blocker or ("title block with several cells per line or more than 3 lines" if complex_title else None)
     blocker = blocker or ("several tables on the sheet" if d["blocks"] else None) \
@@ -943,7 +1012,7 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     else:
         roles_in_place = ["title", "subtitle"] + ["section"] + ["note"] * len(title_lines)
         for (r, _), role in zip(title_lines, roles_in_place):
-            for c in range(1, ws.max_column + 1):
+            for c in range(1, last_value_col(ws) + 1):
                 cell = ws.cell(r, c)
                 if cell.value is not None:
                     cell.font = cs.font(role)
@@ -1279,7 +1348,7 @@ def main() -> None:
                    for ws in wb.worksheets}
     for ws in wb.worksheets:
         vs = wb_vals[ws.title]
-        cached = {(c.row, c.column): c.value for row in vs.iter_rows() for c in row if c.value is not None}
+        cached = {(c.row, c.column): c.value for c in stored(vs) if c.value is not None}
         for line in restyle_sheet(wb, ws, spec_all.get(ws.title, {}), opts, cached):
             print(f"  [{ws.title}] {line}")
     skipped = {n for n, s in spec_all.items() if s.get("skip")}

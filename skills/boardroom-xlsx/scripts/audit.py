@@ -167,7 +167,8 @@ def audit_sheet(ws) -> list[dict]:
     def add(sev, code, msg, n=None):
         findings.append({"severity": sev, "code": code, "message": msg, "count": n})
 
-    cells = [c for row in ws.iter_rows() for c in row if c.value is not None]
+    # stored cells only: iter_rows() would create every cell of a row formatted out to XFD
+    cells = [ws._cells[k] for k in sorted(ws._cells) if ws._cells[k].value is not None]
     if not cells:
         return findings
     num_cells = [c for c in cells if _is_number(c.value)]
@@ -340,7 +341,10 @@ def audit_sheet(ws) -> list[dict]:
 
     # 18 hard-coded totals
     hard_totals = 0
-    for row in ws.iter_rows():
+    by_row = {}
+    for c in cells:
+        by_row.setdefault(c.row, []).append(c)
+    for row in by_row.values():
         labels = [c for c in row if isinstance(c.value, str) and not c.value.startswith("=")]
         if labels and TOTAL_RE.search(labels[0].value):
             nums = [c for c in row if _is_number(c.value)]

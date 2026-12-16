@@ -62,6 +62,17 @@ docs/                               README images (rendered from examples)
 - openpyxl keeps only the first path of an external link saved with alternate URLs and
   the file then will not open in Excel: `fix_external_links()` keeps the path Excel used.
   After any change, open the outputs in Excel, not only in openpyxl.
+- Never walk a whole sheet with `ws.iter_rows()`: it creates every cell of the used
+  rectangle, and a row formatted out to column XFD makes that a million cells. Use
+  `stored(ws)` (cells the sheet holds) and `last_value_col(ws)`.
+- Stacked headers (Q1 Q1 Q1 / Forecast… / 2027 / January…): a header whose text repeats
+  is a super-header; the real header is the next wide header-like row in its span.
+- A further table's header must stand over the figures of the next row (a section label
+  covering only the label columns is not a header).
+- A loud band over a row of formulas, or a strong dark band (max channel < D9) over
+  typed figures, is a key row (subtotal style). Input-row marks need a bright colour.
+- Real-world test file used for 0.1.8: a 20-sheet consolidated budget (stacked headers,
+  blue key-row bands, rows formatted out to XFD, array formulas, 23 images).
 - Real-world test file used for 0.1.7: a plant budget by rows (months across, units in a
   column, yellow input rows, an external link with alternate paths, an image).
 - Real-world test file used for 0.1.6: 22 sheets of statutory statements (assets |
