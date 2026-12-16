@@ -1,6 +1,6 @@
 [project]
 name = "boardroom-xlsx-scripts"
-version = "0.2.5"
+version = "0.2.6"
 description = "Scripts of the boardroom-xlsx skill: audit and restyle Excel workbooks"
 requires-python = ">=3.11"
 dependencies = [
@@ -10,3 +10,5 @@ dependencies = [
 
 [tool.uv]
 package = false
+# copy, not hard-link, from uv's cache: synced folders (OneDrive) refuse hard links
+link-mode = "copy"
