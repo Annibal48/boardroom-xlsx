@@ -232,7 +232,9 @@ def audit_sheet(ws) -> list[dict]:
         add("high", "all_borders", f"{bordered} of {len(cells)} cells are boxed with borders.", bordered)
 
     # 12 fonts / sizes ; 21 bold everywhere
-    names = Counter(c.font.name for c in cells if c.font is not None)
+    # symbol fonts (Wingdings faces, ticks) are pictures, not a second type family
+    names = Counter(c.font.name for c in cells if c.font is not None and
+                    (c.font.name or "").lower() not in {"wingdings", "wingdings 2", "wingdings 3", "webdings", "symbol", "marlett"})
     sizes = Counter(c.font.sz for c in cells if c.font is not None and c.font.sz)
     bold = sum(1 for c in cells if c.font is not None and c.font.b)
     if len(names) > 1:

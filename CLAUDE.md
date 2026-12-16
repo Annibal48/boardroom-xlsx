@@ -71,6 +71,17 @@ docs/                               README images (rendered from examples)
   covering only the label columns is not a header).
 - A loud band over a row of formulas, or a strong dark band (max channel < D9) over
   typed figures, is a key row (subtotal style). Input-row marks need a bright colour.
+- Symbol fonts (Wingdings, Webdings, Symbol, Marlett) are kept: their letters are pictures.
+  Loud text colours on part of a column's text cells are kept as muted ink
+  (`meaning_fonts()` / `restore_meaning_fonts()`); the audit does not count symbol fonts.
+- Check-lists of ticks: "X"/✓ under the header count as data when looking for it; a lone
+  label on a filled band is a section in text-only tables, and such a section lets the
+  list go on past an empty row. A header on two rows (labels above the empty cells of
+  the header row) gets the band on both. No frozen columns when there are 5+ label columns.
+- Before freezing, the sheet view is reset: old selections on a pane the new freeze does
+  not have make Excel refuse the file.
+- Real-world test file used for 0.1.9: an engineering work plan (Wingdings faces, "done"
+  tasks in green, weekly check-lists W1–W52 with X, a two-row header).
 - Real-world test file used for 0.1.8: a 20-sheet consolidated budget (stacked headers,
   blue key-row bands, rows formatted out to XFD, array formulas, 23 images).
 - Real-world test file used for 0.1.7: a plant budget by rows (months across, units in a

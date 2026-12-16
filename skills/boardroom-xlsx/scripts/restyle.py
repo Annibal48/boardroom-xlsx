@@ -122,6 +122,14 @@ def is_figure(v) -> bool:
     return is_num(v) or is_formula(v) or isinstance(v, (dt.date, dt.datetime, dt.time))
 
 
+MARKS = {"x", "✓", "✔", "✗", "✘", "•", "●"}
+
+
+def is_mark(v) -> bool:
+    """A tick in a check-list grid ("X" under W1, W2 …)."""
+    return isinstance(v, str) and v.strip().lower() in MARKS
+
+
 def is_text(v) -> bool:
     return isinstance(v, str) and not v.startswith("=") and v.strip() != ""
 
@@ -160,6 +168,67 @@ def stored(ws) -> list:
 
 def last_value_col(ws) -> int:
     return max((c for (_, c), cell in ws._cells.items() if cell.value is not None), default=1)
+
+
+# Fonts whose letters are pictures (Wingdings "J" is a smiley): never replace them.
+SYMBOL_FONTS = {"wingdings", "wingdings 2", "wingdings 3", "webdings", "symbol", "marlett"}
+
+
+def meaning_fonts(ws) -> tuple[dict, dict]:
+    """
+    Cells whose font carries meaning, to put back after the wipe:
+    - symbol fonts (a "J/K/L" column in Wingdings shows faces, not letters);
+    - loud text colours on part of a column's text cells ("done" tasks in green).
+      A colour on (nearly) the whole column is decoration and goes; numbers are left out
+      (red negatives are not a status).
+    """
+    symbols, inks = {}, {}
+    per_col, coloured = Counter(), {}
+    for c in stored(ws):
+        if c.value is None:
+            continue
+        name = (c.font.name or "").lower() if c.font is not None else ""
+        if name in SYMBOL_FONTS:
+            symbols[(c.row, c.column)] = c.font.name
+            continue
+        if not is_text(c.value):
+            continue
+        per_col[c.column] += 1
+        h = _hex(c.font.color) if c.font is not None else None
+        if h and aggressive(h):
+            coloured[(c.row, c.column)] = h
+    by_col = Counter(c for (_, c) in coloured)
+    for (r, c), h in coloured.items():
+        if by_col[c] < 0.9 * per_col[c]:
+            inks[(r, c)] = h
+    return symbols, inks
+
+
+def restore_meaning_fonts(ws, symbols: dict, inks: dict, R=lambda r: r, C=lambda c: c) -> list[str]:
+    out = []
+    for (r, c), name in symbols.items():
+        cell = ws.cell(R(r), C(c))
+        f = copy(cell.font)
+        f.name = name
+        cell.font = f
+    ranks: dict[str, str] = {}
+    for (r, c), h in inks.items():
+        if h not in ranks:
+            k, m = 0, cs.muted_ink(h, 0)
+            while m in ranks.values() and k < 5:
+                k += 1
+                m = cs.muted_ink(h, k)
+            ranks[h] = m
+        cell = ws.cell(R(r), C(c))
+        f = copy(cell.font)
+        f.color = ranks[h]
+        cell.font = f
+    if symbols:
+        out.append(f"kept symbol fonts in {len(symbols)} cell(s) ({', '.join(sorted(set(symbols.values())))})")
+    if inks:
+        out.append(f"kept coloured text as muted ink in {len(inks)} cell(s): " +
+                   ", ".join(f"#{h}→#{m}" for h, m in ranks.items()))
+    return out
 
 
 def fill_hex(cell) -> str | None:
@@ -349,9 +418,17 @@ def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached:
             last_data = r
     if not num_cols:
         r = header + 1
-        while r <= end_r and row_cells.get(r):
-            last_data = r
-            r += 1
+        while r <= end_r:
+            if row_cells.get(r):
+                last_data = r
+                r += 1
+                continue
+            # an empty row ends the list, unless a new section follows (a lone label on a
+            # filled band, as in a check-list grouped by area)
+            nr = next((rr for rr in range(r + 1, end_r + 1) if row_cells.get(rr)), None)
+            if nr is None or len(row_cells[nr]) != 1 or cells[(nr, row_cells[nr][0])].fill.fill_type != "solid":
+                break
+            r = nr
     if last_row is not None:
         last_data = max(header, last_row)
 
@@ -410,8 +487,11 @@ def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached:
         if explicit:
             roles[r] = "section" if r in sec_s else "subtotal" if r in sub_s else "grand" if r in grand_s else "detail"
             continue
-        if not num_cols:          # a list of text (controls, a log): no sections or totals
-            roles[r] = "detail"
+        if not num_cols:          # a list of text (controls, a log): no totals
+            # a lone label on a filled band is a section ("ANÁLISIS DE VARIABLES")
+            cols_r = row_cells[r]
+            lone = len(cols_r) == 1 and cells[(r, cols_r[0])].fill.fill_type == "solid"   # theme greys too
+            roles[r] = "section" if lone else "detail"
             continue
         lb = label(r)
         if (lb and TOTAL_RE.search(lb) or (lb and GRAND_RE.search(lb) and has_figures(r))) \
@@ -517,7 +597,10 @@ def detect(ws, spec: dict, cached: dict | None = None, _groups: list | None = No
             textish = sum(1 for v in vals if is_text(v) or isinstance(v, (dt.date, dt.datetime)) or
                           (is_num(v) and 1990 <= v <= 2100 and float(v).is_integer()))
             below = [cells[(rr, c)].value for rr in range(r + 1, min(r + 6, max_r) + 1) for c in row_cells.get(rr, [])]
-            if textish >= 0.6 * len(vals) and any(is_num(v) or is_formula(v) for v in below):
+            # figures below, or a grid of ticks (a check-list: "X" under W1, W2 …)
+            data_below = any(is_num(v) or is_formula(v) for v in below) or \
+                sum(1 for v in below if is_mark(v)) >= 3
+            if textish >= 0.6 * len(vals) and data_below:
                 header = r
                 break
         # stacked headers (Q1 Q1 Q1 / Forecast… / 2027 / January…): a header whose values
@@ -592,10 +675,18 @@ def detect(ws, spec: dict, cached: dict | None = None, _groups: list | None = No
         blocks.append(sb)
 
     # title block / super-headers above the header
-    title_lines, super_rows = [], []
+    title_lines, super_rows, header_above = [], [], None
+    hdr_cols = set(row_cells.get(header, []))
     for r in range(min_r, header):
         cols = row_cells.get(r, [])
         if not cols:
+            continue
+        # a header on two rows: the row right above names the columns the header row leaves
+        # empty ("CONTROL | PERIODICIDAD | RESPONSABLE" over "L-V | W1 | W2 …")
+        if r == header - 1 and len(cols) >= 2 and all(is_text(cells[(r, c)].value) for c in cols) \
+                and sum(1 for c in cols if c not in hdr_cols) >= 2:
+            super_rows.append(r)
+            header_above = r
             continue
         if any(c in num_cols for c in cols) and len(cols) >= 1 and min(cols) > lab:
             super_rows.append(r)
@@ -623,7 +714,7 @@ def detect(ws, spec: dict, cached: dict | None = None, _groups: list | None = No
         "table": True, "min_r": min_r, "max_r": max(max_r, sheet_max_r), "min_c": t_min_c, "max_c": t_max_c,
         "header": header, "label_cols": label_cols, "num_cols": num_cols, "last_data": last_data,
         "text_cols": text_cols, "col_kind": col_kind,
-        "roles": roles, "title_lines": title_lines, "super_rows": super_rows,
+        "roles": roles, "title_lines": title_lines, "super_rows": super_rows, "header_above": header_above,
         "note_rows": sorted(note_rows), "total_cols": total_cols, "blocks": blocks,
     }
 
@@ -885,6 +976,8 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
         if c.value is not None:
             orig_fmt[(c.row, c.column)] = (c.number_format or "General", c.is_date)
 
+    symbols, inks = meaning_fonts(ws)
+
     emoji_cells = 0
     for c in stored(ws):
         if is_text(c.value) and cs.has_emoji(c.value):
@@ -939,7 +1032,7 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     ws.sheet_view.zoomScale = 100
 
     if not d["table"]:
-        return log + ["no table detected: fonts and canvas only"]
+        return log + restore_meaning_fonts(ws, symbols, inks) + ["no table detected: fonts and canvas only"]
 
     header = d["header"]
     title_lines = d["title_lines"]
@@ -1178,7 +1271,13 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
         if isinstance(v, (dt.date, dt.datetime)):
             ws.cell(hdr, c).number_format = cs.FMT["month"]
     cs.style_header_row(ws, hdr, first_col, last_col, numeric_set)
+    if d.get("header_above"):
+        cs.style_header_row(ws, R(d["header_above"]), first_col, last_col, numeric_set)
+        for c in range(first_col, last_col + 1):   # one band over both rows: the rule goes under the lower
+            ws.cell(R(d["header_above"]), c).border = Border()
     for sr in d["super_rows"]:
+        if sr == d.get("header_above"):
+            continue
         r = R(sr)
         for c in range(first_col, last_col + 1):
             cell = ws.cell(r, c)
@@ -1244,7 +1343,14 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
         cs.fit_columns(ws, R(blk["header"]), R(blk["last_data"]), C(blk["min_c"]), C(blk["max_c"]),
                        {C(c) for c in blk["label_cols"] + blk["text_cols"]}, header_row=R(blk["header"]))
     # tables side by side: freeze rows only, a frozen column would cut through the others
-    ws.freeze_panes = ws.cell(hdr + 1, 1 if side else label_cols[-1] + 1)
+    # a frozen block wider than a few label columns would fill the screen (a grid of 75 week columns)
+    # openpyxl keeps the old selections: one left on a pane the new freeze does not have
+    # (topRight with rows frozen only) makes Excel refuse the file. Start the view clean.
+    from openpyxl.worksheet.views import Selection
+    ws.sheet_view.selection = [Selection()]
+    ws.sheet_view.topLeftCell = None
+    ws.sheet_view.pane = None
+    ws.freeze_panes = ws.cell(hdr + 1, 1 if side or len(label_cols) > 4 else label_cols[-1] + 1)
     cs.set_print(ws, hdr, last_col - first_col + 1)
 
     # 9. sentence case, only when asked (--case) and only on structural text:
@@ -1270,6 +1376,8 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     if case_changes:
         log.append(f"ALL CAPS → sentence case in {len(case_changes)} cell(s) (check proper names): "
                    + "; ".join(case_changes[:6]) + (" …" if len(case_changes) > 6 else ""))
+
+    log += restore_meaning_fonts(ws, symbols, inks, R, C)
 
     # 10. status marks back on, in muted tones of the same hue (greys in mono)
     if marks:
