@@ -88,6 +88,24 @@ def _exact_string(value):
 
 _cell_writer.safe_string = _exact_string
 
+# openpyxl numbers sheet-local names (print titles, print area, autofilter, local names) by
+# the sheet's position among worksheets only, but Excel counts chart sheets too. With a
+# chart sheet in front, a print title lands on the chart sheet and Excel refuses the file.
+from openpyxl.workbook._writer import WorkbookWriter as _WorkbookWriter  # noqa: E402
+
+_write_names = _WorkbookWriter.write_names
+
+
+def _write_names_by_position(self):
+    _write_names(self)
+    position = {i: self.wb._sheets.index(ws) for i, ws in enumerate(self.wb.worksheets)}
+    for name in self.package.definedNames.definedName:
+        if name.localSheetId is not None:
+            name.localSheetId = position.get(name.localSheetId, name.localSheetId)
+
+
+_WorkbookWriter.write_names = _write_names_by_position
+
 # openpyxl drops x14 data validations on load; main() writes them back (see ext_validations()).
 warnings.filterwarnings("ignore", message="Data Validation extension is not supported")
 
@@ -351,17 +369,9 @@ def find_secondary_tables(cells: dict, row_cells: dict, header: int, max_r: int)
     then a header row of text only (2+ cells) followed by figures.
     """
     found = []
-    r = header + 2
-    while r <= max_r:
-        if row_cells.get(r - 1):           # must come after an empty row
-            r += 1
-            continue
-        title = None
-        h = r
+
+    def header_at(h):
         cols = row_cells.get(h, [])
-        if len(cols) == 1 and is_text(cells[(h, cols[0])].value):
-            title, h = h, h + 1
-            cols = row_cells.get(h, [])
         vals = [cells[(h, c)].value for c in cols]
         nxt = next((rr for rr in range(h + 1, max_r + 1) if row_cells.get(rr)), None)
         figures_below = nxt is not None and any(
@@ -370,9 +380,24 @@ def find_secondary_tables(cells: dict, row_cells: dict, header: int, max_r: int)
         # label columns: the figures of the next row are all to its right)
         over = nxt is not None and any(
             c in cols for c in row_cells[nxt] if is_num(cells[(nxt, c)].value) or is_formula(cells[(nxt, c)].value))
-        if len(vals) >= 2 and all(is_text(v) for v in vals) and figures_below and over:
-            found.append({"title_row": title, "header": h})
-            r = h + 2
+        return len(vals) >= 2 and all(is_text(v) for v in vals) and figures_below and over
+
+    r = header + 2
+    while r <= max_r:
+        if row_cells.get(r - 1):           # must come after an empty row
+            r += 1
+            continue
+        cols = row_cells.get(r, [])
+        # a caption: one cell of text or a date (the day of a block in a daily log), or a
+        # short row of text over a wider header (a caption repeated over two tables)
+        caption = cols and all(is_text(cells[(r, c)].value) or isinstance(cells[(r, c)].value, (dt.date, dt.datetime))
+                               for c in cols) and (len(cols) == 1 or len(cols) * 2 <= len(row_cells.get(r + 1, [])))
+        if caption and not header_at(r) and header_at(r + 1):
+            found.append({"title_row": r, "header": r + 1})
+            r += 3
+        elif header_at(r):
+            found.append({"title_row": None, "header": r})
+            r += 2
         else:
             r += 1
     return found
@@ -587,11 +612,22 @@ def detect(ws, spec: dict, cached: dict | None = None, _groups: list | None = No
     row_cells = {r: [c for (rr, c) in cells if rr == r] for r in range(min_r, max_r + 1)}
     width = max(len(v) for v in row_cells.values())
 
+    # a header repeated 3+ times (a daily log: date, header, positions, total… every day)
+    # marks the blocks, even when a wider table further down sets the sheet's width
+    sigs = Counter(tuple(str(cells[(r, c)].value).strip() for c in sorted(cols))
+                   for r, cols in row_cells.items()
+                   if len(cols) >= 3 and all(is_text(cells[(r, c)].value) for c in cols))
+    repeated = {s for s, n in sigs.items() if n >= 3}
+
+    def is_repeated(r):
+        cols = row_cells.get(r, [])
+        return tuple(str(cells[(r, c)].value).strip() for c in sorted(cols)) in repeated
+
     header = spec.get("header_row")
     if header is None:
         for r in range(min_r, max_r + 1):
             cols = row_cells[r]
-            if len(cols) < max(2, 0.6 * width):
+            if len(cols) < max(2, 0.6 * width) and not is_repeated(r):
                 continue
             vals = [cells[(r, c)].value for c in cols]
             textish = sum(1 for v in vals if is_text(v) or isinstance(v, (dt.date, dt.datetime)) or
@@ -696,6 +732,16 @@ def detect(ws, spec: dict, cached: dict | None = None, _groups: list | None = No
             txt = " ".join(str(cells[(r, c)].value) for c in sorted(cols) if cells[(r, c)].value is not None)
             title_lines.append((r, txt))
 
+    # a daily log: the date over the first block is that block's caption, like the dates
+    # over the next ones, not a sheet title
+    caption_row = None
+    is_date = lambda r: len(row_cells.get(r, [])) == 1 and isinstance(  # noqa: E731
+        cells[(r, row_cells[r][0])].value, (dt.date, dt.datetime))
+    if len(title_lines) == 1 and is_date(title_lines[0][0]) and \
+            any(b.get("title_row") and is_date(b["title_row"]) for b in blocks):
+        caption_row = title_lines[0][0]
+        title_lines = []
+
     note_rows = set(spec.get("note_rows", []))
     for r in range(last_data + 1, main_end + 1):
         if row_cells.get(r) and not has_figures(r):
@@ -716,6 +762,7 @@ def detect(ws, spec: dict, cached: dict | None = None, _groups: list | None = No
         "text_cols": text_cols, "col_kind": col_kind,
         "roles": roles, "title_lines": title_lines, "super_rows": super_rows, "header_above": header_above,
         "note_rows": sorted(note_rows), "total_cols": total_cols, "blocks": blocks,
+        "caption_row": caption_row,
     }
 
 
@@ -753,11 +800,11 @@ def find_status_fills(ws, d: dict) -> dict[tuple[int, int], str]:
         return {}
     marks = {}
     for t in [d] + d.get("blocks", []):
-        marks.update(_status_fills_in(ws, t))
+        marks.update(_status_fills_in(ws, t, above=t is d))
     return marks
 
 
-def _status_fills_in(ws, d: dict) -> dict[tuple[int, int], str]:
+def _status_fills_in(ws, d: dict, above: bool = True) -> dict[tuple[int, int], str]:
     marks = {}
     # note rows too: a colour legend under the table must keep the colours it explains
     rows = [d["header"]] + [r for r, role in d["roles"].items() if role == "detail"] + list(d.get("note_rows", []))
@@ -790,10 +837,12 @@ def _status_fills_in(ws, d: dict) -> dict[tuple[int, int], str]:
                 v = ws.cell(r, c).value
                 if h == major and is_figure(v) and not is_formula(v):   # typed inputs, not results
                     marks[(r, c)] = h
-    # input parameters above the table (a figure in a loud fill: "IPC 4 %")
-    for r in range(1, d["header"]):
-        for c in range(1, last_value_col(ws) + 1):
-            cell = ws.cell(r, c)
+    # input parameters above the table (a figure in a loud fill: "IPC 4 %"); only above the
+    # main table (further tables would rescan everything above them: quadratic on daily logs)
+    for (r, c), cell in (list(ws._cells.items()) if above else []):
+        if r >= d["header"]:
+            continue
+        if True:
             h = fill_hex(cell)
             year = isinstance(cell.value, int) and 1900 <= cell.value <= 2100   # a "2026" super-header
             if h and aggressive(h) and not _too_dark(h) and not year and (is_num(cell.value) or is_formula(cell.value)):
@@ -1297,6 +1346,12 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     style_body(header, d["last_data"], roles, d["min_c"], d["max_c"], label_cols, numeric_set, col_kind)
 
     # 7b. further tables on the sheet: title as a section label, own header band and column kinds
+    if d["caption_row"]:   # the first day of a daily log: a caption like the next days'
+        tr = R(d["caption_row"])
+        for c in range(first_col, last_col + 1):
+            ws.cell(tr, c).font = cs.font("section")
+            ws.cell(tr, c).alignment = Alignment(horizontal="left", vertical="bottom")
+        ws.row_dimensions[tr].height = 22
     for blk in d["blocks"]:
         lo, hi = C(blk["min_c"]), C(blk["max_c"])
         if blk["title_row"]:
@@ -1542,8 +1597,8 @@ def integrity_check(src: str, out: str) -> list[str]:
                     v = Translator(v, origin=cell.coordinate).translate_formula(f"{get_column_letter(cc)}{rr}")
                 except Exception:
                     pass
-            if _formula_text(v) == _formula_text(got):
-                continue
+            if _formula_text(v) == _formula_text(got) or (v == "" and got is None):
+                continue      # openpyxl does not write empty strings: the cell reads the same
             if hasattr(v, "ref") and hasattr(got, "ref") and v.text == got.text:
                 continue
             if ((r, c) in tr["edited"] or (rr, cc) in tr["cased"]) and isinstance(got, str) \
@@ -1565,6 +1620,22 @@ def integrity_check(src: str, out: str) -> list[str]:
             if f"xl/externalLinks/_rels/externalLink{m.group(1)}.xml.rels" in names else ""
         if rid and f'Id="{rid.group(1)}"' not in rels:
             problems.append(f"{n}: the external book points at {rid.group(1)}, which its relationships do not define")
+    # a sheet-local name (print titles, autofilter…) must belong to the sheet it refers to
+    wbx = z.read("xl/workbook.xml").decode("utf-8", "replace")
+    order = [re.search(r'name="([^"]*)"', s).group(1) for s in re.findall(r"<sheet\b[^>]*>", wbx)]
+    unesc = lambda s: s.replace("&apos;", "'").replace("&amp;", "&").replace("&quot;", '"').replace("&lt;", "<").replace("&gt;", ">")  # noqa: E731
+    order = [unesc(s) for s in order]
+    for attrs, body in re.findall(r"<definedName\b([^>]*)>([^<]*)</definedName>", wbx):
+        m = re.search(r'localSheetId="(\d+)"', attrs)
+        target = re.match(r"\s*(?:'((?:[^']|'')+)'|([^!'\s]+))!", unesc(body))
+        if not m or not target:
+            continue
+        sheet = (target.group(1) or target.group(2)).replace("''", "'")
+        idx = int(m.group(1))
+        if sheet in order and (idx >= len(order) or order[idx] != sheet):
+            got = order[idx] if idx < len(order) else "nothing"
+            problems.append(f"a name for sheet '{sheet}' is attached to '{got}' (localSheetId {idx}): "
+                            f"Excel refuses the file")
     for n in sorted(names):
         if not re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n):
             continue

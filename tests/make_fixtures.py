@@ -17,6 +17,9 @@ Each fixture reproduces the layout that caused the fault, not the original data:
     xfd_rows         rows formatted out to column XFD
     dark_fills       a black header band with white text
     external_link    an external link stored with three alternate paths
+    chart_sheet      a chart sheet in front of the worksheets (sheet-local names)
+    daily_log        the same block every day: date, header, positions, total; a wider
+                     side-by-side simulation at the end; empty-string cells
 """
 import os
 import re
@@ -317,8 +320,73 @@ def external_link():
     return path
 
 
+def chart_sheet():
+    from openpyxl.chart import BarChart, Reference
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Data"
+    ws["B2"] = "Margin by month"
+    ws["B4"], ws["C4"] = "Month", "Margin"
+    for i, m in enumerate(MONTHS[:6]):
+        ws.cell(5 + i, 2, m)
+        ws.cell(5 + i, 3, 1000 + 150 * i)
+    ws.auto_filter.ref = "B4:C10"
+    chart = BarChart()
+    chart.add_data(Reference(ws, min_col=3, min_row=4, max_row=10), titles_from_data=True)
+    cs_ = wb.create_chartsheet("Chart", 0)        # in front of the worksheets
+    cs_.add_chart(chart)
+    other = wb.create_sheet("Notes")
+    other["B2"], other["B4"], other["C4"] = "Notes", "Item", "Amount"
+    other["B5"], other["C5"] = "Fee", 10.5
+    other["B6"], other["C6"] = "Tax", 2.25
+    return save(wb, "chart_sheet")
+
+
+def daily_log():
+    import datetime as dt
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Log"
+    head = ["Product", "Price D-1", "Price D", "Volume", "Days", "Total", "Power"]
+    grey = fill("F5F5F5")
+    r = 2
+    for day in range(25):
+        ws.cell(r, 1, dt.datetime(2026, 1, 2) + dt.timedelta(days=day))
+        for c, h in enumerate(head, start=1):
+            ws.cell(r + 1, c, h)
+        first = r + 2
+        for k, prod in enumerate(["GES Feb-26", "GES Q2-26", "FTB Q3-26"]):
+            rr = first + k
+            ws.cell(rr, 1, prod).fill = grey
+            ws.cell(rr, 2, 27.5 + day * 0.1 + k)
+            ws.cell(rr, 3, 27.9 + day * 0.1 + k)
+            ws.cell(rr, 4, 964 - 100 * k)
+            ws.cell(rr, 5, 28 + 30 * k)
+            ws.cell(rr, 6, f"=(B{rr}-C{rr})*D{rr}*E{rr}")
+        ws.cell(first + 3, 1, "")                    # an empty string: openpyxl drops it
+        ws.cell(first + 4, 1, "Total M2M")
+        ws.cell(first + 4, 6, f"=SUM(F{first}:F{first + 2})")
+        r = first + 6
+    ws.cell(r, 1, "M2M simulation")
+    ws.cell(r, 8, "M2M simulation")
+    for c, h in enumerate(head[:6], start=1):
+        ws.cell(r + 1, c, h)
+        ws.cell(r + 1, c + 7, h)
+    for k in range(4):
+        rr = r + 2 + k
+        ws.cell(rr, 1, f"GES Apr-26 #{k + 1}")
+        ws.cell(rr, 2, 49.7 + k)
+        ws.cell(rr, 3, 60)
+        ws.cell(rr, 4, 300)
+        ws.cell(rr, 5, 30)
+        ws.cell(rr, 6, f"=(B{rr}-C{rr})*D{rr}*E{rr}")
+        ws.cell(rr, 8, f"=A{rr}")
+        ws.cell(rr, 9, f"=B{rr}-10")
+    return save(wb, "daily_log")
+
+
 BUILDERS = [key_bands, stacked_headers, symbols, checklist, by_rows, statements, precision,
-            xfd_rows, dark_fills, external_link]
+            xfd_rows, dark_fills, external_link, chart_sheet, daily_log]
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)

@@ -85,6 +85,15 @@ docs/                               README images (rendered from examples)
 - `TRACE` records what each sheet's restyle did on purpose (move, title rows, emoji and
   --case edits) so `integrity_check()` can tell it from damage. Any new step that edits a
   value must record it there.
+- openpyxl numbers sheet-local names (print titles, autofilter) among worksheets only;
+  Excel counts chart sheets too, and refuses the file when a name lands on a chart sheet.
+  `_write_names_by_position` renumbers them; `integrity_check()` verifies each name.
+- Daily logs (the same header repeated every day): a header repeated 3+ times qualifies
+  even when a wider table sets the sheet's width; a date alone in its row, or a short row
+  of text over a wider header, is a block caption; the first day's date is a caption too.
+  Never rescan the whole sheet per block (`_status_fills_in(above=False)` for blocks).
+- Real-world test file used for 0.2.1: a margin and collateral log (a chart sheet in
+  front, ~370 daily blocks over 8,500 rows, 600 merged ranges, a side-by-side simulation).
 - Real-world test file used for 0.1.9: an engineering work plan (Wingdings faces, "done"
   tasks in green, weekly check-lists W1–W52 with X, a two-row header).
 - Real-world test file used for 0.1.8: a 20-sheet consolidated budget (stacked headers,

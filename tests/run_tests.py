@@ -165,6 +165,30 @@ def external_link():
 
 
 @test
+def chart_sheet():
+    _, out, _, _ = run("chart_sheet", "--force")   # openpyxl keeps the chart sheet's chart
+    xml = zipfile.ZipFile(out).read("xl/workbook.xml").decode()
+    order = [re.search(r'name="([^"]+)"', s).group(1) for s in re.findall(r"<sheet\b[^>]*>", xml)]
+    names = re.findall(r'<definedName [^>]*localSheetId="(\d+)"[^>]*>\'?([^\'!]+)', xml)
+    assert names, "print titles / filter names expected"
+    for idx, sheet in names:
+        assert order[int(idx)] == sheet, f"name for {sheet} attached to {order[int(idx)]}"
+
+
+@test
+def daily_log():
+    _, out, log, secs = run("daily_log")
+    ws = load_workbook(out)["Log"]
+    band = restyle.cs.HEADER_FILL[-6:]
+    heads = [c for c in ws._cells.values() if c.value == "Product"]
+    assert len(heads) == 27 and all(fill_of(c) == band for c in heads), \
+        f"every day's header banded: {sum(fill_of(c) == band for c in heads)}/{len(heads)}"
+    first_date = next(c for c in ws._cells.values() if hasattr(c.value, "year"))
+    assert first_date.font.sz <= 10, "the first day is a block caption, not a 14 pt title"
+    assert secs < 60, f"too slow: {secs:.0f} s"
+
+
+@test
 def examples_score_100():
     for theme in ("slate", "mono"):
         out = os.path.join(TMP, f"after_{theme}.xlsx")
@@ -213,6 +237,30 @@ def integrity_catches_bad_view():
                 data = s.encode()
             zout.writestr(item, data)
     assert any("panes the frozen view lacks" in p for p in restyle.integrity_check(src, bad))
+
+
+@test
+def integrity_ignores_empty_strings():
+    restyle.TRACE.clear()
+    src, dst = plain_copy("daily_log")          # openpyxl drops the "" cells
+    assert restyle.integrity_check(src, dst) == []
+
+
+@test
+def integrity_catches_misplaced_local_names():
+    restyle.TRACE.clear()
+    import openpyxl.workbook._writer as w
+    src = os.path.join(FIX, "chart_sheet.xlsx")
+    dst = os.path.join(TMP, "chart_sheet_unpatched.xlsx")
+    patched = w.WorkbookWriter.write_names
+    w.WorkbookWriter.write_names = restyle._write_names   # openpyxl's own numbering
+    try:
+        wb = load_workbook(src)
+        wb["Data"].print_title_rows = "4:4"
+        wb.save(dst)
+    finally:
+        w.WorkbookWriter.write_names = patched
+    assert any("Excel refuses the file" in p for p in restyle.integrity_check(src, dst))
 
 
 @test
