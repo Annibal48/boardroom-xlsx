@@ -49,7 +49,7 @@ When it guesses wrong, pass a spec (JSON) per sheet:
 openpyxl does not keep charts, shapes and text boxes, pivot tables, slicers, sparklines,
 extended conditional formats or dynamic arrays (spilling ranges become fixed). If the
 file has any, the script stops unless --force is given (they would be lost in the copy).
-Pictures (logos) are kept when Pillow is installed (pip install pillow).
+Pictures (logos) are kept: Pillow comes with the pinned dependencies (uv.lock).
 """
 from __future__ import annotations
 
@@ -1733,6 +1733,8 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):   # em dashes and arrows on a Windows console
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("path")
     ap.add_argument("-o", "--output")

@@ -10,11 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install openpyxl pillow
+      - uses: astral-sh/setup-uv@v6
       - name: Build fixtures
-        run: python tests/make_fixtures.py
+        run: uv run --locked --project skills/boardroom-xlsx tests/make_fixtures.py
       - name: Run tests
-        run: python tests/run_tests.py
+        run: uv run --locked --project skills/boardroom-xlsx tests/run_tests.py

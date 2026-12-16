@@ -436,6 +436,8 @@ def score(findings: list[dict]) -> int:
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):   # em dashes and arrows on a Windows console
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("path")
     ap.add_argument("--json", action="store_true")

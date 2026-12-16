@@ -1,0 +1,12 @@
+[project]
+name = "boardroom-xlsx-scripts"
+version = "0.2.5"
+description = "Scripts of the boardroom-xlsx skill: audit and restyle Excel workbooks"
+requires-python = ">=3.11"
+dependencies = [
+    "openpyxl==3.1.5",
+    "pillow==13.0.0",
+]
+
+[tool.uv]
+package = false

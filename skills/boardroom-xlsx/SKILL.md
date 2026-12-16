@@ -13,7 +13,11 @@ when the user asks for no colour, black and white, or greyscale. The full specif
 `references/design-system.md`; the catalogue of defects is in
 `references/anti-patterns.md`. Read both before the first edit in a session.
 
-Scripts (Python 3 + openpyxl and Pillow; `pip install openpyxl pillow`):
+Scripts run through [uv](https://docs.astral.sh/uv/), which installs the pinned
+openpyxl and Pillow from this skill's `uv.lock` on the first run. Always call them as
+`uv run --project <skill> <skill>/scripts/<script>.py …`, where `<skill>` is this
+SKILL.md's folder. Do not pip-install anything. If `uv` is missing, ask the user to
+install it (https://docs.astral.sh/uv/getting-started/installation/).
 
 | Script | What it does |
 |--------|--------------|
@@ -22,7 +26,8 @@ Scripts (Python 3 + openpyxl and Pillow; `pip install openpyxl pillow`):
 | `scripts/corporate_style.py` | Design tokens and helpers to build new workbooks in this style |
 | `scripts/render.py FILE` | Renders each sheet to PNG through LibreOffice for a visual check |
 
-Resolve paths relative to this SKILL.md's folder.
+Resolve paths relative to this SKILL.md's folder. The scripts only read the workbook and
+write a copy next to it (or where `-o` says); they send nothing over the network.
 
 ## Mode 1 — Audit and restyle an existing workbook
 
@@ -109,7 +114,8 @@ Resolve paths relative to this SKILL.md's folder.
 
 ## Mode 2 — Build a new workbook in this style
 
-Use `corporate_style.py` instead of styling cells ad hoc:
+Use `corporate_style.py` instead of styling cells ad hoc. Save the build script to a
+file and run it with `uv run --project <skill> build_report.py`:
 
 ```python
 import sys; sys.path.insert(0, "<skill>/scripts")

@@ -158,20 +158,23 @@ docs/                               README images (rendered from examples)
   absolute, named or data-validation references.
 - Keep the SKILL.md frontmatter `description` under ~1,000 characters and in the third person.
 - English for all repo content.
+- Dependencies are pinned in `skills/boardroom-xlsx/pyproject.toml` + `uv.lock` (the plugin
+  directory requires `uv run` from a committed lock). Change a version there, run `uv lock`,
+  and commit both. Never tell users to pip-install.
 
 ## Verify after every change
 
 ```bash
-pip install openpyxl pillow     # LibreOffice + poppler needed for render.py
+P="uv run --project skills/boardroom-xlsx"   # pinned deps from uv.lock; LibreOffice + poppler for render.py
 S=skills/boardroom-xlsx/scripts
-python3 tests/make_fixtures.py && python3 tests/run_tests.py # expect "N/N passed"
-python3 examples/make_before.py
-python3 $S/audit.py examples/before.xlsx | sed -n 3p          # expect a very low score
-python3 $S/restyle.py examples/before.xlsx -o examples/after.xlsx --spec examples/spec.json --case
-python3 $S/restyle.py examples/before.xlsx -o examples/after-mono.xlsx --spec examples/spec.json --case --theme mono
-python3 $S/audit.py examples/after.xlsx | sed -n 3p           # expect 100/100
-python3 $S/audit.py examples/after-mono.xlsx | sed -n 3p      # expect 100/100
-python3 $S/render.py examples/after.xlsx --out /tmp/r         # then look at the PNGs
+$P tests/make_fixtures.py && $P tests/run_tests.py         # expect "N/N passed"
+$P examples/make_before.py
+$P $S/audit.py examples/before.xlsx | sed -n 3p             # expect a very low score
+$P $S/restyle.py examples/before.xlsx -o examples/after.xlsx --spec examples/spec.json --case
+$P $S/restyle.py examples/before.xlsx -o examples/after-mono.xlsx --spec examples/spec.json --case --theme mono
+$P $S/audit.py examples/after.xlsx | sed -n 3p              # expect 100/100
+$P $S/audit.py examples/after-mono.xlsx | sed -n 3p         # expect 100/100
+$P $S/render.py examples/after.xlsx --out /tmp/r            # then look at the PNGs
 claude plugin validate . --profile directory                  # expect "Validation passed"
 ```
 

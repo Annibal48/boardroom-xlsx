@@ -75,7 +75,9 @@ Copy `skills/boardroom-xlsx` into the agent's skills folder.
 
 ### Requirements
 
-- Python 3.9+, `openpyxl` and `pillow` (`pip install openpyxl pillow`; Pillow keeps pictures).
+- [uv](https://docs.astral.sh/uv/getting-started/installation/). It installs Python 3.11+ and the pinned
+  `openpyxl` and `pillow` from `skills/boardroom-xlsx/uv.lock` on the first run. Nothing else to install.
+- The scripts read the workbook and write a copy next to it. They send nothing over the network.
 - Optional, for the visual check: LibreOffice (`soffice`) and poppler (`pdftoppm`).
 
 ## Use
@@ -89,10 +91,11 @@ Just ask:
 Or run the scripts yourself:
 
 ```bash
-python skills/boardroom-xlsx/scripts/audit.py   examples/before.xlsx
-python skills/boardroom-xlsx/scripts/restyle.py examples/before.xlsx -o examples/after.xlsx --spec examples/spec.json --case
-python skills/boardroom-xlsx/scripts/restyle.py examples/before.xlsx -o examples/after-mono.xlsx --spec examples/spec.json --case --theme mono
-python skills/boardroom-xlsx/scripts/render.py  examples/after.xlsx
+S=skills/boardroom-xlsx
+uv run --project $S $S/scripts/audit.py   examples/before.xlsx
+uv run --project $S $S/scripts/restyle.py examples/before.xlsx -o examples/after.xlsx --spec examples/spec.json --case
+uv run --project $S $S/scripts/restyle.py examples/before.xlsx -o examples/after-mono.xlsx --spec examples/spec.json --case --theme mono
+uv run --project $S $S/scripts/render.py  examples/after.xlsx
 ```
 
 When the detector guesses wrong (unusual layouts, several tables on one sheet),
@@ -115,9 +118,8 @@ links with alternate paths, chart sheets in front of the worksheets, daily logs 
 repeat the same block every day, bills of quantities with a cover page, KPI templates by month), and check that the damage detector catches damage:
 
 ```
-pip install openpyxl pillow
-python tests/make_fixtures.py
-python tests/run_tests.py
+uv run --project skills/boardroom-xlsx tests/make_fixtures.py
+uv run --project skills/boardroom-xlsx tests/run_tests.py
 ```
 
 ## Limitations
