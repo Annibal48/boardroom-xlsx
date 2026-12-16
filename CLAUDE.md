@@ -40,6 +40,9 @@ docs/                               README images (rendered from examples)
 - Status colours on single cells carry meaning: keep them as `soft_tint()` (same hue,
   s 0.24, v 0.96; greys in mono). The audit does not count them as rainbow fills.
 - Columns are typed by content (`column_kinds()`): text, date, integer, rate, amount.
+- Stacked tables: `find_secondary_tables()` + `analyze_block()` per table; a sheet with
+  several tables is never moved. A "Total …" row whose formulas match a neighbour's
+  shape (`formula_shape()`) is a line item, not a subtotal.
 - Real-world test file used for 0.1.1: a 798-row bank ledger with status colours, an
   x14 drop-down and SUMIFS keyed on header cells. Re-test that kind of file after
   touching detection.

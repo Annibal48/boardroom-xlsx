@@ -59,6 +59,8 @@ Resolve paths relative to this SKILL.md's folder.
      If a legend or note names the colours, tell the user. `--drop-status-fills`
      removes them, only if the user agrees they mean nothing.
    - `restored N drop-down list(s)`: expected; nothing to do.
+   - `further table: header row …`: a second table below the main one was found
+     and styled on its own. If it is not a table, pass `"single_table": true`.
    - `table left in place`: the sheet has cross-sheet or absolute references, or
      feeds a drop-down list, so the table was not moved to B6. That is expected;
      the style is still applied.
@@ -71,7 +73,8 @@ Resolve paths relative to this SKILL.md's folder.
    `corporate_style.py`:
    - hard-coded totals (`hardcoded_totals` finding) → replace with SUM formulas
      only after confirming with the user, since that changes content;
-   - sheets with several tables, side notes or unusual layouts;
+   - tables side by side, side notes or unusual layouts (tables stacked one
+     below another are handled);
    - charts (re-create them with the chart palette from the design system).
 6. **Check visually.** Run `render.py` on the output and look at every page.
    Then run `audit.py` on the output; aim for 85+ on every sheet. Fix and repeat.

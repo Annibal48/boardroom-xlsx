@@ -20,6 +20,9 @@ The detector handles the common case: an optional title block, one header row,
 label column(s) on the left, optional section, subtotal and total rows. Every
 other column is typed by what it holds: text (left), dates, integers such as
 document numbers or periods (no separators), rates (4 decimals) and amounts.
+Further tables stacked below the main one (empty row, optional title, text-only
+header) get their own header band and column kinds. A "Total …" row built with
+the same formulas as its neighbours is a line item, not a subtotal.
 When it guesses wrong, pass a spec (JSON) per sheet:
 
 {
@@ -33,6 +36,7 @@ When it guesses wrong, pass a spec (JSON) per sheet:
     "total_cols": ["N"],          # original column letters
     "column_kinds": {"E": "integer", "G": "text"},  # text|date|integer|rate|amount
     "note_rows": [24],
+    "single_table": false,        # true = do not look for further tables below the main one
     "decimals": 0,
     "skip": false                 # true = leave this sheet untouched
   }
@@ -223,6 +227,140 @@ def shift_blockers(wb, ws) -> str | None:
 
 
 # ------------------------------------------------------------ detection ---
+def formula_shape(v) -> str | None:
+    """A formula with its row numbers blanked: rows built the same way share a shape."""
+    return re.sub(r"\d+", "#", v) if is_formula(v) else None
+
+
+def find_secondary_tables(cells: dict, row_cells: dict, header: int, max_r: int) -> list[dict]:
+    """
+    Further tables below the main one: an empty row, an optional one-cell title,
+    then a header row of text only (2+ cells) followed by figures.
+    """
+    found = []
+    r = header + 2
+    while r <= max_r:
+        if row_cells.get(r - 1):           # must come after an empty row
+            r += 1
+            continue
+        title = None
+        h = r
+        cols = row_cells.get(h, [])
+        if len(cols) == 1 and is_text(cells[(h, cols[0])].value):
+            title, h = h, h + 1
+            cols = row_cells.get(h, [])
+        vals = [cells[(h, c)].value for c in cols]
+        nxt = next((rr for rr in range(h + 1, max_r + 1) if row_cells.get(rr)), None)
+        figures_below = nxt is not None and any(
+            is_num(cells[(nxt, c)].value) or is_formula(cells[(nxt, c)].value) for c in row_cells[nxt])
+        if len(vals) >= 2 and all(is_text(v) for v in vals) and figures_below:
+            found.append({"title_row": title, "header": h})
+            r = h + 2
+        else:
+            r += 1
+    return found
+
+
+def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached: dict, spec: dict) -> dict:
+    """Columns, column kinds, last data row and row roles of one table (header..end_r)."""
+    rows = [r for r in range(header, end_r + 1) if row_cells.get(r)]
+    t_min_c = min(min(row_cells[r]) for r in rows)
+    t_max_c = max(max(row_cells[r]) for r in rows)
+
+    # label columns: mostly text below the header
+    if "label_cols" in spec:
+        label_cols = list(range(t_min_c, t_min_c + int(spec["label_cols"])))
+    else:
+        label_cols = []
+        for c in range(t_min_c, t_max_c + 1):
+            vals = [cells[(r, c)].value for r in range(header + 1, end_r + 1) if (r, c) in cells]
+            if vals and sum(1 for v in vals if is_text(v)) >= 0.6 * len(vals):
+                label_cols.append(c)
+            else:
+                break
+        if not label_cols:
+            label_cols = [t_min_c]
+    # every other column: typed by what it holds (a spec can override with "column_kinds")
+    rest = list(range(label_cols[-1] + 1, t_max_c + 1))
+    col_kind = column_kinds(cells, cached, header, end_r, rest)
+    for letter, kind in spec.get("column_kinds", {}).items():
+        col_kind[column_index_from_string(letter)] = kind
+    num_cols = [c for c in rest if col_kind.get(c) != "text"]
+    text_cols = [c for c in rest if col_kind.get(c) == "text"]
+
+    # last row of the table = last row with a number/formula in a numeric column
+    last_data = header
+    for r in range(header + 1, end_r + 1):
+        if any((r, c) in cells and (is_num(cells[(r, c)].value) or is_formula(cells[(r, c)].value)) for c in num_cols):
+            last_data = r
+
+    def label(r):
+        for c in label_cols:
+            v = cells.get((r, c))
+            if v is not None and is_text(v.value):
+                return v.value
+        return ""
+
+    def has_figures(r):
+        return any((r, c) in cells for c in num_cols)
+
+    def shapes(r):
+        return [formula_shape(cells[(r, c)].value) if (r, c) in cells else None for c in num_cols]
+
+    def built_like_neighbours(r):
+        # "Total biomass expenses" in a list of categories: same formulas as the rows
+        # around it, so it is a line item, not a subtotal (a subtotal sums the rows above).
+        mine = shapes(r)
+        if not any(mine):
+            return False
+        for nb in (r - 1, r + 1):
+            if not row_cells.get(nb) or not (header < nb <= last_data):
+                continue
+            other = shapes(nb)
+            same = sum(1 for a, b in zip(mine, other) if a and a == b)
+            if same >= 0.7 * sum(1 for a in mine if a):
+                return True
+        return False
+
+    roles = {}
+    to_orig = lambda key: set(spec.get(key, []))  # noqa: E731
+    sec_s, sub_s, grand_s = to_orig("section_rows"), to_orig("subtotal_rows"), to_orig("grand_rows")
+    explicit = bool(sec_s or sub_s or grand_s)
+    total_rows = []
+    for r in range(header + 1, last_data + 1):
+        if not row_cells.get(r):
+            roles[r] = "spacer"
+            continue
+        if explicit:
+            roles[r] = "section" if r in sec_s else "subtotal" if r in sub_s else "grand" if r in grand_s else "detail"
+            continue
+        lb = label(r)
+        if (lb and TOTAL_RE.search(lb) or (lb and GRAND_RE.search(lb) and has_figures(r))) \
+                and not built_like_neighbours(r):
+            roles[r] = "subtotal"
+            total_rows.append(r)
+        elif lb and not has_figures(r):
+            roles[r] = "section"
+        else:
+            roles[r] = "detail"
+    if not explicit and total_rows:
+        grand = [r for r in total_rows if GRAND_RE.search(label(r))][-1:]
+        if not grand:
+            nonempty_after = [r for r in range(total_rows[-1] + 1, last_data + 1) if row_cells.get(r)]
+            if not nonempty_after:
+                grand = [total_rows[-1]]
+        for r in grand:
+            roles[r] = "grand"
+    # a "section" immediately followed by another section or nothing is just a label
+    for r, role in list(roles.items()):
+        if role == "section":
+            nxt = next((rr for rr in range(r + 1, last_data + 1) if roles.get(rr) != "spacer"), None)
+            if nxt is None or roles.get(nxt) in ("subtotal", "grand"):
+                roles[r] = "detail"
+    return {"min_c": t_min_c, "max_c": t_max_c, "label_cols": label_cols, "col_kind": col_kind,
+            "num_cols": num_cols, "text_cols": text_cols, "last_data": last_data, "roles": roles}
+
+
 def detect(ws, spec: dict, cached: dict | None = None) -> dict | None:
     cells = {(c.row, c.column): c for row in ws.iter_rows() for c in row if c.value is not None and str(c.value).strip() != ""}
     if not cells:
@@ -250,82 +388,25 @@ def detect(ws, spec: dict, cached: dict | None = None) -> dict | None:
     if header is None:
         return {"table": False, "min_r": min_r, "max_r": max_r, "min_c": min_c, "max_c": max_c}
 
-    t_min_c = min(row_cells[header])
-    t_max_c = max(max(row_cells[r]) for r in range(header, max_r + 1) if row_cells[r])
-    t_min_c = min([t_min_c] + [min(row_cells[r]) for r in range(header + 1, max_r + 1) if row_cells[r]])
+    # other tables further down the sheet end the main one; each is analysed on its own
+    secondary = [] if spec.get("single_table") else find_secondary_tables(cells, row_cells, header, max_r)
+    main_end = (secondary[0]["title_row"] or secondary[0]["header"]) - 1 if secondary else max_r
 
-    # label columns: mostly text below the header
-    if "label_cols" in spec:
-        label_cols = list(range(t_min_c, t_min_c + int(spec["label_cols"])))
-    else:
-        label_cols = []
-        for c in range(t_min_c, t_max_c + 1):
-            vals = [cells[(r, c)].value for r in range(header + 1, max_r + 1) if (r, c) in cells]
-            if vals and sum(1 for v in vals if is_text(v)) >= 0.6 * len(vals):
-                label_cols.append(c)
-            else:
-                break
-        if not label_cols:
-            label_cols = [t_min_c]
-    # every other column: typed by what it holds (a spec can override with "column_kinds")
-    rest = list(range(label_cols[-1] + 1, t_max_c + 1))
-    col_kind = column_kinds(cells, cached or {}, header, max_r, rest)
-    for letter, kind in spec.get("column_kinds", {}).items():
-        col_kind[column_index_from_string(letter)] = kind
-    num_cols = [c for c in rest if col_kind.get(c) != "text"]
-    text_cols = [c for c in rest if col_kind.get(c) == "text"]
-
-    # last row of the table = last row with a number/formula in a numeric column
-    last_data = header
-    for r in range(header + 1, max_r + 1):
-        if any((r, c) in cells and (is_num(cells[(r, c)].value) or is_formula(cells[(r, c)].value)) for c in num_cols):
-            last_data = r
+    b = analyze_block(cells, row_cells, header, main_end, cached or {}, spec)
+    label_cols, col_kind, num_cols, text_cols = b["label_cols"], b["col_kind"], b["num_cols"], b["text_cols"]
+    last_data, roles, t_min_c, t_max_c = b["last_data"], b["roles"], b["min_c"], b["max_c"]
     lab = label_cols[0]
-
-    def label(r):
-        for c in label_cols:
-            v = cells.get((r, c))
-            if v is not None and is_text(v.value):
-                return v.value
-        return ""
 
     def has_figures(r):
         return any((r, c) in cells for c in num_cols)
 
-    roles = {}
-    to_orig = lambda key: set(spec.get(key, []))  # noqa: E731
-    sec_s, sub_s, grand_s = to_orig("section_rows"), to_orig("subtotal_rows"), to_orig("grand_rows")
-    explicit = bool(sec_s or sub_s or grand_s)
-    total_rows = []
-    for r in range(header + 1, last_data + 1):
-        if not row_cells.get(r):
-            roles[r] = "spacer"
-            continue
-        if explicit:
-            roles[r] = "section" if r in sec_s else "subtotal" if r in sub_s else "grand" if r in grand_s else "detail"
-            continue
-        lb = label(r)
-        if lb and TOTAL_RE.search(lb) or (lb and GRAND_RE.search(lb) and has_figures(r)):
-            roles[r] = "subtotal"
-            total_rows.append(r)
-        elif lb and not has_figures(r):
-            roles[r] = "section"
-        else:
-            roles[r] = "detail"
-    if not explicit and total_rows:
-        grand = [r for r in total_rows if GRAND_RE.search(label(r))][-1:]
-        if not grand:
-            nonempty_after = [r for r in range(total_rows[-1] + 1, last_data + 1) if row_cells.get(r)]
-            if not nonempty_after:
-                grand = [total_rows[-1]]
-        for r in grand:
-            roles[r] = "grand"
-    # a "section" immediately followed by another section or nothing is just a label
-    for r, role in list(roles.items()):
-        if role == "section":
-            nxt = next((rr for rr in range(r + 1, last_data + 1) if roles.get(rr) != "spacer"), None)
-            if nxt is None or roles.get(nxt) in ("subtotal", "grand"):
-                roles[r] = "detail"
+    blocks = []
+    for i, s in enumerate(secondary):
+        end = ((secondary[i + 1]["title_row"] or secondary[i + 1]["header"]) - 1) if i + 1 < len(secondary) else max_r
+        sb = analyze_block(cells, row_cells, s["header"], end, cached or {}, {})
+        sb["title_row"] = s["title_row"]
+        sb["header"] = s["header"]
+        blocks.append(sb)
 
     # title block / super-headers above the header
     title_lines, super_rows = [], []
@@ -342,7 +423,7 @@ def detect(ws, spec: dict, cached: dict | None = None) -> dict | None:
             title_lines.append((r, txt))
 
     note_rows = set(spec.get("note_rows", []))
-    for r in range(last_data + 1, max_r + 1):
+    for r in range(last_data + 1, main_end + 1):
         if row_cells.get(r) and not has_figures(r):
             note_rows.add(r)
 
@@ -360,7 +441,7 @@ def detect(ws, spec: dict, cached: dict | None = None) -> dict | None:
         "header": header, "label_cols": label_cols, "num_cols": num_cols, "last_data": last_data,
         "text_cols": text_cols, "col_kind": col_kind,
         "roles": roles, "title_lines": title_lines, "super_rows": super_rows,
-        "note_rows": sorted(note_rows), "total_cols": total_cols,
+        "note_rows": sorted(note_rows), "total_cols": total_cols, "blocks": blocks,
     }
 
 
@@ -494,7 +575,7 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     dr = target_first - first_table_row
     dc = 2 - d["min_c"] if d["min_c"] < 2 else 0
     blocker = None if opts.shift else "--no-shift"
-    blocker = blocker or shift_blockers(wb, ws)
+    blocker = blocker or ("several tables on the sheet" if d["blocks"] else None) or shift_blockers(wb, ws)
     can_shift = blocker is None
     for r, _ in title_lines:
         for c in range(1, d["max_c"] + 1):
@@ -556,20 +637,47 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     if "decimals" in spec:
         amount_kind = "amount2" if int(spec["decimals"]) == 2 else "amount"
 
-    pct_cols = {c for c in d["num_cols"] if "%" in str(ws.cell(R(header), C(c)).value or "")}
-
-    def kind_for(r_orig, c_orig, row_label):
+    def kind_for(r_orig, c_orig, row_label, kinds, pcts):
         f, is_date = orig_fmt.get((r_orig, c_orig), ("General", False))
-        ck = col_kind.get(c_orig, "amount")
+        ck = kinds.get(c_orig, "amount")
         if is_date or ck == "date":
             return "date"
         if ck in ("integer", "rate"):
             return ck
-        if "%" in f or (row_label and "%" in row_label) or c_orig in pct_cols:
+        if "%" in f or (row_label and "%" in row_label) or c_orig in pcts:
             return "percent"
         if re.fullmatch(r'0\.0"?x"?', f.split(";")[0] or ""):
             return "multiple"
         return amount_kind
+
+    def style_body(b_header, b_last, b_roles, b_min_c, b_max_c, b_labels, b_numeric, kinds):
+        """Body rows of one table (original coordinates in, sheet coordinates styled)."""
+        pcts = {c for c in kinds if "%" in str(ws.cell(R(b_header), C(c)).value or "")}
+        lo, hi = C(b_min_c), C(b_max_c)
+        in_section = False
+        for r_orig in range(b_header + 1, b_last + 1):
+            r = R(r_orig)
+            role = b_roles.get(r_orig, "detail")
+            if role == "spacer":
+                continue
+            row_label = next((ws.cell(r, c).value for c in b_labels if is_text(ws.cell(r, c).value)), "")
+            for c_orig in range(b_min_c, b_max_c + 1):
+                c = C(c_orig)
+                cell = ws.cell(r, c)
+                if c in b_numeric:
+                    cs.style_body_cell(cell, kind_for(r_orig, c_orig, row_label, kinds, pcts))
+                else:
+                    lvl = 1 if (in_section and role == "detail" and c == b_labels[0]) else 0
+                    cs.style_body_cell(cell, "label", indent_level=lvl)
+            if role == "section":
+                cs.style_section_row(ws, r, lo, hi, first=(r_orig == b_header + 1))
+                in_section = True
+            elif role == "subtotal":
+                cs.style_subtotal_row(ws, r, lo, hi, label_cols=len(b_labels))
+                in_section = False
+            elif role == "grand":
+                cs.style_grand_total_row(ws, r, lo, hi, label_cols=len(b_labels))
+                in_section = False
 
     # 6. header row (+ super-headers)
     numeric_set = set(num_cols)
@@ -591,31 +699,21 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
 
     # 7. body
     roles = d["roles"]
-    in_section = False
-    for r_orig in range(header + 1, d["last_data"] + 1):
-        r = R(r_orig)
-        role = roles.get(r_orig, "detail")
-        row_label = next((ws.cell(r, c).value for c in label_cols if is_text(ws.cell(r, c).value)), "")
-        if role == "spacer":
-            continue
-        for c_orig in range(d["min_c"], d["max_c"] + 1):
-            c = C(c_orig)
-            cell = ws.cell(r, c)
-            if c in numeric_set:
-                k = kind_for(r_orig, c_orig, row_label)
-                cs.style_body_cell(cell, k)
-            else:
-                lvl = 1 if (in_section and role == "detail" and c == label_cols[0]) else 0
-                cs.style_body_cell(cell, "label", indent_level=lvl)
-        if role == "section":
-            cs.style_section_row(ws, r, first_col, last_col, first=(r_orig == header + 1))
-            in_section = True
-        elif role == "subtotal":
-            cs.style_subtotal_row(ws, r, first_col, last_col, label_cols=len(label_cols))
-            in_section = False
-        elif role == "grand":
-            cs.style_grand_total_row(ws, r, first_col, last_col, label_cols=len(label_cols))
-            in_section = False
+    style_body(header, d["last_data"], roles, d["min_c"], d["max_c"], label_cols, numeric_set, col_kind)
+
+    # 7b. further tables on the sheet: title as a section label, own header band and column kinds
+    for blk in d["blocks"]:
+        lo, hi = C(blk["min_c"]), C(blk["max_c"])
+        if blk["title_row"]:
+            tr = R(blk["title_row"])
+            for c in range(lo, hi + 1):
+                ws.cell(tr, c).font = cs.font("section")
+                ws.cell(tr, c).alignment = Alignment(horizontal="left", vertical="bottom")
+            ws.row_dimensions[tr].height = 22
+        b_numeric = {C(c) for c in blk["num_cols"]}
+        cs.style_header_row(ws, R(blk["header"]), lo, hi, b_numeric)
+        style_body(blk["header"], blk["last_data"], blk["roles"], blk["min_c"], blk["max_c"],
+                   [C(c) for c in blk["label_cols"]], b_numeric, blk["col_kind"])
 
     for c in d["total_cols"]:
         cs.style_total_column(ws, C(c), hdr + 1, R(d["last_data"]))
@@ -686,6 +784,12 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     log.append(f"header row {hdr}, {len(label_cols)} label col(s), {len(text_cols)} other text col(s), "
                f"{len(num_cols)} figure col(s) ({kind_txt or 'none'}), "
                f"{n['section']} section(s), {n['subtotal']} subtotal(s), {n['grand']} grand total(s), format {amount_kind}")
+    for blk in d["blocks"]:
+        bk = Counter(blk["col_kind"].get(c) for c in blk["num_cols"])
+        log.append(f"further table: header row {R(blk['header'])}"
+                   + (f" (title row {R(blk['title_row'])})" if blk["title_row"] else "")
+                   + f", rows to {R(blk['last_data'])}, figure col(s): "
+                   + (", ".join(f"{v} {k}" for k, v in sorted(bk.items())) or "none"))
     return log
 
 

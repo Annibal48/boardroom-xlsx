@@ -114,8 +114,9 @@ format is documented at the top of `restyle.py`.
   kept as muted tints of the same hue; `--drop-status-fills` removes them.
 - openpyxl does not keep cached formula results: the copy recalculates when
   Excel opens it, except in workbooks set to manual calculation (press F9).
-- Designed for report-style sheets (one table per sheet, labels on the left) and
-  listings. Dashboards and multi-table sheets need a spec or manual work.
+- Designed for report-style sheets and listings (labels on the left). Tables
+  stacked one below another are styled one by one; dashboards and tables side
+  by side need a spec or manual work.
 
 ## Customise
 
