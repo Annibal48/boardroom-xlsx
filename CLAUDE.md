@@ -34,7 +34,8 @@ docs/                               README images (rendered from examples)
   (`restyle.py` writes `<name>_boardroom.xlsx` by default and refuses to overwrite).
   The only exceptions are logged: emoji removal, and `--case` (opt-in: headers and
   section/total labels only, never data cells or cells that formulas use as keys).
-- openpyxl drops charts, images, pivots, slicers, sparklines and x14 conditional formats:
+- openpyxl drops charts, images, pivots, slicers, sparklines, x14 conditional formats and
+  dynamic arrays (`xl/metadata.xml` + `cm=`):
   `restyle.py` must keep stopping unless `--force`. x14 drop-down lists are rebuilt
   (`audit.ext_validations()` + `restore_ext_validations()`).
 - Status colours on single cells carry meaning: keep them as `soft_tint()` (same hue,
@@ -43,6 +44,15 @@ docs/                               README images (rendered from examples)
 - Stacked tables: `find_secondary_tables()` + `analyze_block()` per table; a sheet with
   several tables is never moved. A "Total …" row whose formulas match a neighbour's
   shape (`formula_shape()`) is a line item, not a subtotal.
+- Excel tables (`excel_tables()`): the first is the main table, the rest are blocks with
+  captions; built-in table styles are cleared. Sheets with tables or kept conditional
+  formats are never moved (openpyxl does not move table refs or CF ranges).
+- When the table does not move, the title lines are styled in place, never rewritten.
+- Conditional formats that flag a state are kept with muted colours
+  (`mute_conditional_formats()`); tab colours are muted, not removed (`mute_tab_colours()`,
+  `muted_ink()`). Arrows and geometric shapes are not emojis.
+- Real-world test file used for 0.1.3: a 54-sheet cash-flow model with 22 Excel tables,
+  dynamic arrays, named ranges, a traffic light and colour-grouped tabs.
 - Real-world test file used for 0.1.1: a 798-row bank ledger with status colours, an
   x14 drop-down and SUMIFS keyed on header cells. Re-test that kind of file after
   touching detection.

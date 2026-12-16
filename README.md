@@ -99,8 +99,9 @@ format is documented at the top of `restyle.py`.
 
 ## Limitations
 
-- openpyxl does not preserve **charts, images, pivot tables, slicers, sparklines
-  or extended conditional formats**. The restyle stops if it finds them, unless
+- openpyxl does not preserve **charts, images, pivot tables, slicers, sparklines,
+  extended conditional formats or dynamic array formulas** (it turns spilling
+  ranges into fixed ones). The restyle stops if it finds them, unless
   you pass `--force` (they are then missing from the copy). Claude will tell you
   and offer alternatives. Drop-down lists that point to another sheet (which
   openpyxl also drops) are written back automatically.
@@ -111,12 +112,14 @@ format is documented at the top of `restyle.py`.
   section/total labels into sentence case (never data cells, nor cells that
   formulas use as keys) and logs every change; proper names may need a manual touch.
 - Colours that mean something on single cells ("to review", "unassigned") are
-  kept as muted tints of the same hue; `--drop-status-fills` removes them.
+  kept as muted tints of the same hue; `--drop-status-fills` removes them. The
+  same goes for conditional formats that flag a state and for tab colours that
+  group sheets. Titles stay where they are when the table cannot move.
 - openpyxl does not keep cached formula results: the copy recalculates when
   Excel opens it, except in workbooks set to manual calculation (press F9).
-- Designed for report-style sheets and listings (labels on the left). Tables
-  stacked one below another are styled one by one; dashboards and tables side
-  by side need a spec or manual work.
+- Designed for report-style sheets and listings (labels on the left). Excel
+  tables and tables stacked one below another are styled one by one; dashboards
+  and plain ranges side by side need a spec or manual work.
 
 ## Customise
 

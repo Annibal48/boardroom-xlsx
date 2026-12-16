@@ -29,8 +29,8 @@ Resolve paths relative to this SKILL.md's folder.
 1. **Work on a copy.** Never overwrite the user's file. `restyle.py` refuses to.
 2. **Audit first.** Run `audit.py` and summarise the findings in plain words:
    score per sheet and the 3–5 issues that matter most. If the package line says
-   the file has charts, images, pivot tables, slicers, sparklines or extended
-   conditional formats, tell the user that the automated restyle would drop them
+   the file has charts, images, pivot tables, slicers, sparklines, extended
+   conditional formats or dynamic array formulas (spilling ranges), tell the user that the automated restyle would drop them
    and offer to (a) restyle a copy without them (`--force`), or (b) give
    step-by-step instructions to apply the style in Excel. Drop-down lists stored
    as Excel 2010 extensions are not a blocker: `restyle.py` writes them back.
@@ -59,6 +59,10 @@ Resolve paths relative to this SKILL.md's folder.
      If a legend or note names the colours, tell the user. `--drop-status-fills`
      removes them, only if the user agrees they mean nothing.
    - `restored N drop-down list(s)`: expected; nothing to do.
+   - `kept N conditional format rule(s) with muted colours`: a traffic light or
+     similar still works, in soft tones. Scales, bars and icons are removed.
+   - `cleared the built-in style of N Excel table(s)`: expected; each Excel table
+     is styled on its own, and tables side by side are never moved.
    - `further table: header row …`: a second table below the main one was found
      and styled on its own. If it is not a table, pass `"single_table": true`.
    - `table left in place`: the sheet has cross-sheet or absolute references, or
@@ -73,8 +77,8 @@ Resolve paths relative to this SKILL.md's folder.
    `corporate_style.py`:
    - hard-coded totals (`hardcoded_totals` finding) → replace with SUM formulas
      only after confirming with the user, since that changes content;
-   - tables side by side, side notes or unusual layouts (tables stacked one
-     below another are handled);
+   - tables side by side that are not Excel tables, side notes or unusual
+     layouts (stacked tables and Excel tables are handled);
    - charts (re-create them with the chart palette from the design system).
 6. **Check visually.** Run `render.py` on the output and look at every page.
    Then run `audit.py` on the output; aim for 85+ on every sheet. Fix and repeat.

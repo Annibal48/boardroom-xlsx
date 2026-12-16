@@ -145,9 +145,11 @@ def indent(level: int) -> Alignment:
 
 
 # ------------------------------------------------------------ text hygiene --
+# Pictographs only. Arrows (← → ↔) and geometric shapes (■ ▲ ●) are typography and
+# often carry meaning ("real ↔ forecast", "▲ 3 %"), so they are not removed.
 _EMOJI = re.compile(
     "[\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0001F000-\U0001F2FF"
-    "\U00002B00-\U00002BFF\U0000FE0F\U0000200D\U00002190-\U000021FF\U000025A0-\U000025FF]+"
+    "\U00002B50-\U00002B55\U0000FE0F\U0000200D]+"
 )
 
 
@@ -265,6 +267,25 @@ def soft_tint(hex6: str, rank: int = 0) -> str:
     if THEME == "mono" or s < 0.10:
         return STATUS_GREYS[min(rank, len(STATUS_GREYS) - 1)]
     r, g, b = colorsys.hsv_to_rgb(h, 0.24, 0.96)
+    return "".join(f"{round(x * 255):02X}" for x in (r, g, b))
+
+
+TAB_GREYS = ["595959", "7F7F7F", "A6A6A6", "404040", "BFBFBF"]
+
+
+def muted_ink(hex6: str, rank: int = 0) -> str:
+    """
+    Dark, desaturated version of a loud colour, for sheet tabs that group sheets
+    (e.g. inputs orange, outputs teal): the grouping survives, the noise does not.
+    Mono: distinct greys by rank. Passes audit.aggressive().
+    `rank` picks another shade when two colours would come out the same.
+    """
+    r, g, b = (int(hex6[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    h, s, _ = colorsys.rgb_to_hsv(r, g, b)
+    if THEME == "mono" or s < 0.10:
+        return TAB_GREYS[rank % len(TAB_GREYS)]
+    # rank tells apart two loud colours of the same hue (orange and brown tabs)
+    r, g, b = colorsys.hsv_to_rgb(h, 0.40, (0.52, 0.40, 0.62)[rank % 3])
     return "".join(f"{round(x * 255):02X}" for x in (r, g, b))
 
 

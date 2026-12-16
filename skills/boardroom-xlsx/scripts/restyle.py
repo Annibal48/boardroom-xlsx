@@ -15,6 +15,10 @@ into sentence case (data cells are never re-cased).
 Things that carry meaning are kept: cell-level status colours ("to review",
 "unassigned") become muted tints of the same hue, and drop-down lists that Excel
 stores as 2010 extensions (which openpyxl drops) are written back as standard ones.
+Conditional formats that flag a state keep their rules with muted colours, tab
+colours that group sheets become dark muted tones, and when a table cannot move
+its title lines are styled where they are. Excel tables lose their built-in style
+and are styled one by one.
 
 The detector handles the common case: an optional title block, one header row,
 label column(s) on the left, optional section, subtotal and total rows. Every
@@ -42,7 +46,8 @@ When it guesses wrong, pass a spec (JSON) per sheet:
   }
 }
 
-openpyxl does not keep charts, images, pivot tables or slicers. If the file has
+openpyxl does not keep charts, images, pivot tables, slicers, sparklines, extended
+conditional formats or dynamic arrays (spilling ranges become fixed). If the file has
 any, the script stops unless --force is given (they would be lost in the copy).
 """
 from __future__ import annotations
@@ -58,13 +63,16 @@ from collections import Counter
 
 from openpyxl import load_workbook
 from openpyxl.formatting.formatting import ConditionalFormattingList
-from openpyxl.styles import Alignment, Border, Font, Side
-from openpyxl.utils import column_index_from_string, get_column_letter
+from copy import copy
+
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import column_index_from_string, get_column_letter, range_boundaries
 from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.worksheet.table import TableStyleInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import corporate_style as cs  # noqa: E402
-from audit import FEATURE_LABELS, LOST_FEATURES, ext_validations, package_features  # noqa: E402
+from audit import FEATURE_LABELS, LOST_FEATURES, aggressive, ext_validations, package_features  # noqa: E402
 
 # openpyxl drops x14 data validations on load; main() writes them back (see ext_validations()).
 warnings.filterwarnings("ignore", message="Data Validation extension is not supported")
@@ -219,6 +227,8 @@ def shift_blockers(wb, ws) -> str | None:
         return "has sheet-level defined names"
     if ws.data_validations.dataValidation:
         return "has data validation"
+    if ws.tables:
+        return "has Excel tables"
     for row in ws.iter_rows():
         for c in row:
             if is_formula(c.value) and ("!" in c.value or "$" in c.value or "[" in c.value):
@@ -261,8 +271,12 @@ def find_secondary_tables(cells: dict, row_cells: dict, header: int, max_r: int)
     return found
 
 
-def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached: dict, spec: dict) -> dict:
-    """Columns, column kinds, last data row and row roles of one table (header..end_r)."""
+def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached: dict, spec: dict,
+                  last_row: int | None = None) -> dict:
+    """
+    Columns, column kinds, last data row and row roles of one table (header..end_r).
+    last_row: the table's known last row (Excel tables), even if it holds no figures.
+    """
     rows = [r for r in range(header, end_r + 1) if row_cells.get(r)]
     t_min_c = min(min(row_cells[r]) for r in rows)
     t_max_c = max(max(row_cells[r]) for r in rows)
@@ -293,6 +307,8 @@ def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached:
     for r in range(header + 1, end_r + 1):
         if any((r, c) in cells and (is_num(cells[(r, c)].value) or is_formula(cells[(r, c)].value)) for c in num_cols):
             last_data = r
+    if last_row is not None:
+        last_data = max(header, last_row)
 
     def label(r):
         for c in label_cols:
@@ -334,6 +350,9 @@ def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached:
         if explicit:
             roles[r] = "section" if r in sec_s else "subtotal" if r in sub_s else "grand" if r in grand_s else "detail"
             continue
+        if not num_cols:          # a list of text (controls, a log): no sections or totals
+            roles[r] = "detail"
+            continue
         lb = label(r)
         if (lb and TOTAL_RE.search(lb) or (lb and GRAND_RE.search(lb) and has_figures(r))) \
                 and not built_like_neighbours(r):
@@ -361,10 +380,36 @@ def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached:
             "num_cols": num_cols, "text_cols": text_cols, "last_data": last_data, "roles": roles}
 
 
+def excel_tables(ws) -> list[tuple[int, int, int, int]]:
+    """Excel tables (ListObjects) as (min_row, min_col, max_row, max_col), left to right, top to bottom."""
+    out = []
+    for t in ws.tables.values():
+        try:
+            c1, r1, c2, r2 = range_boundaries(t.ref)
+        except (ValueError, TypeError):
+            continue
+        out.append((r1, c1, r2, c2))
+    return sorted(out, key=lambda x: (x[1], x[0]))
+
+
 def detect(ws, spec: dict, cached: dict | None = None) -> dict | None:
     cells = {(c.row, c.column): c for row in ws.iter_rows() for c in row if c.value is not None and str(c.value).strip() != ""}
     if not cells:
         return None
+    sheet_max_r = max(r for r, _ in cells)
+    # Excel tables say exactly where each table is: the first is the main one, the rest
+    # are styled one by one (side by side or stacked). A spec header_row turns this off.
+    tables = [] if "header_row" in spec else excel_tables(ws)
+    if len(tables) > 1 and spec.get("single_table"):
+        tables = tables[:1]
+    all_cells = cells
+    if tables:
+        t0 = tables[0]
+        cells = {(r, c): v for (r, c), v in cells.items()
+                 if r <= t0[2] and (t0[1] <= c <= t0[3] or (len(tables) == 1 and r < t0[0]))}
+        if len(tables) > 1:   # sheet title / captions above, in the first table's columns or column A
+            cells.update({(r, c): v for (r, c), v in all_cells.items() if r < t0[0] and c < t0[1]})
+        spec = dict(spec, header_row=t0[0])
     min_r = min(r for r, _ in cells)
     max_r = max(r for r, _ in cells)
     min_c = min(c for _, c in cells)
@@ -389,10 +434,11 @@ def detect(ws, spec: dict, cached: dict | None = None) -> dict | None:
         return {"table": False, "min_r": min_r, "max_r": max_r, "min_c": min_c, "max_c": max_c}
 
     # other tables further down the sheet end the main one; each is analysed on its own
-    secondary = [] if spec.get("single_table") else find_secondary_tables(cells, row_cells, header, max_r)
+    secondary = [] if (spec.get("single_table") or tables) else find_secondary_tables(cells, row_cells, header, max_r)
     main_end = (secondary[0]["title_row"] or secondary[0]["header"]) - 1 if secondary else max_r
 
-    b = analyze_block(cells, row_cells, header, main_end, cached or {}, spec)
+    b = analyze_block(cells, row_cells, header, main_end, cached or {}, spec,
+                      last_row=tables[0][2] if tables else None)
     label_cols, col_kind, num_cols, text_cols = b["label_cols"], b["col_kind"], b["num_cols"], b["text_cols"]
     last_data, roles, t_min_c, t_max_c = b["last_data"], b["roles"], b["min_c"], b["max_c"]
     lab = label_cols[0]
@@ -406,6 +452,24 @@ def detect(ws, spec: dict, cached: dict | None = None) -> dict | None:
         sb = analyze_block(cells, row_cells, s["header"], end, cached or {}, {})
         sb["title_row"] = s["title_row"]
         sb["header"] = s["header"]
+        blocks.append(sb)
+    for (r1, c1, r2, c2) in tables[1:]:
+        sub = {(r, c): v for (r, c), v in all_cells.items() if c1 <= c <= c2 and r1 <= r <= r2}
+        if not sub:
+            continue
+        sub_rows = {r: [c for (rr, c) in sub if rr == r] for r in range(r1, r2 + 1)}
+        if not sub_rows.get(r1):
+            continue
+        sb = analyze_block(sub, sub_rows, r1, r2, cached or {}, {}, last_row=r2)
+        # captions: up to 3 rows right above the table, in its columns (name, description)
+        caps = []
+        for r in range(r1 - 1, max(0, r1 - 4), -1):
+            if any((r, c) in all_cells for c in range(c1, c2 + 1)):
+                caps.insert(0, r)
+            elif caps:
+                break
+        sb.update(title_row=None, header=r1, captions=caps, side=True,
+                  min_c=min(sb["min_c"], c1), max_c=max(sb["max_c"], c2))
         blocks.append(sb)
 
     # title block / super-headers above the header
@@ -437,7 +501,7 @@ def detect(ws, spec: dict, cached: dict | None = None) -> dict | None:
                 total_cols.append(c)
 
     return {
-        "table": True, "min_r": min_r, "max_r": max_r, "min_c": t_min_c, "max_c": t_max_c,
+        "table": True, "min_r": min_r, "max_r": max(max_r, sheet_max_r), "min_c": t_min_c, "max_c": t_max_c,
         "header": header, "label_cols": label_cols, "num_cols": num_cols, "last_data": last_data,
         "text_cols": text_cols, "col_kind": col_kind,
         "roles": roles, "title_lines": title_lines, "super_rows": super_rows,
@@ -478,6 +542,13 @@ def find_status_fills(ws, d: dict) -> dict[tuple[int, int], str]:
     if not d.get("table"):
         return {}
     marks = {}
+    for t in [d] + d.get("blocks", []):
+        marks.update(_status_fills_in(ws, t))
+    return marks
+
+
+def _status_fills_in(ws, d: dict) -> dict[tuple[int, int], str]:
+    marks = {}
     rows = [d["header"]] + [r for r, role in d["roles"].items() if role == "detail"]
     for r in rows:
         filled, nonempty = {}, 0
@@ -495,6 +566,71 @@ def find_status_fills(ws, d: dict) -> dict[tuple[int, int], str]:
             if not band or h != major:
                 marks[(r, c)] = h
     return marks
+
+
+DECORATIVE_CF = ("colorScale", "dataBar", "iconSet")
+
+
+def _hex(color) -> str | None:
+    if color is None or getattr(color, "type", None) != "rgb" or not isinstance(color.rgb, str):
+        return None
+    v = color.rgb[-6:].upper()
+    return v if re.fullmatch(r"[0-9A-F]{6}", v) else None
+
+
+def mute_conditional_formats(ws) -> tuple[int, int]:
+    """
+    Keep rules that flag a state, with their colours muted (fills → soft tint of the same
+    hue, loud text → dark desaturated ink); drop colour scales, data bars and icon sets.
+    Returns (rules kept, rules dropped).
+    """
+    old = ws.conditional_formatting
+    new = ConditionalFormattingList()
+    kept = dropped = 0
+    ranks: dict[str, int] = {}
+    for rng in old:
+        for rule in rng.rules:
+            if rule.type in DECORATIVE_CF:
+                dropped += 1
+                continue
+            dxf = rule.dxf
+            if dxf is not None and dxf.fill is not None:
+                h = _hex(dxf.fill.bgColor) or _hex(dxf.fill.fgColor)
+                if h and h != "FFFFFF":
+                    tint = "FF" + cs.soft_tint(h, ranks.setdefault(h, len(ranks)))
+                    dxf.fill = PatternFill(bgColor=tint, fgColor=tint, fill_type=dxf.fill.fill_type or "solid")
+            if dxf is not None and dxf.font is not None:
+                h = _hex(dxf.font.color)
+                if h and aggressive(h):
+                    f = copy(dxf.font)
+                    f.color = cs.muted_ink(h)
+                    dxf.font = f
+            new.add(str(rng.sqref), rule)
+            kept += 1
+    ws.conditional_formatting = new
+    return kept, dropped
+
+
+def mute_tab_colours(wb, original: dict, skip: set[str]) -> int:
+    """Sheet tab colours group sheets: keep the grouping, in dark muted tones (greys in mono)."""
+    ranks: dict[str, str] = {}   # original → muted
+    n = 0
+    for ws in wb.worksheets:
+        if ws.title in skip or original.get(ws.title) is None:
+            continue
+        h = _hex(original[ws.title])
+        if h is None:
+            ws.sheet_properties.tabColor = None
+            continue
+        if h not in ranks:
+            k, m = 0, cs.muted_ink(h, 0)
+            while m in ranks.values() and k < 5:
+                k += 1
+                m = cs.muted_ink(h, k)
+            ranks[h] = m
+        ws.sheet_properties.tabColor = "FF" + ranks[h]
+        n += 1
+    return n
 
 
 def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[str]:
@@ -534,10 +670,20 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     # status marks survive the wipe (in muted tones) unless the user asks to drop them
     marks = {} if opts.drop_status else find_status_fills(ws, d)
 
-    # 3. wipe styles, conditional formatting, tab colour. Values are not touched.
-    if len(ws.conditional_formatting):
-        log.append("removed conditional formatting")
-    ws.conditional_formatting = ConditionalFormattingList()
+    # 3. wipe styles. Values are not touched. Conditional formats that flag a state
+    #    (a traffic light, "overdue") are kept with muted colours; scales, bars and icons go.
+    kept_cf, dropped_cf = mute_conditional_formats(ws)
+    if dropped_cf:
+        log.append(f"removed {dropped_cf} decorative conditional format(s) (colour scales, data bars, icons)")
+    if kept_cf:
+        log.append(f"kept {kept_cf} conditional format rule(s) with muted colours")
+    # Excel tables: a built-in Medium/Dark style paints its own header band and stripes
+    for tbl in ws.tables.values():
+        if tbl.tableStyleInfo is None or tbl.tableStyleInfo.name:
+            tbl.tableStyleInfo = TableStyleInfo(name=None, showFirstColumn=False, showLastColumn=False,
+                                                showRowStripes=False, showColumnStripes=False)
+    if ws.tables:
+        log.append(f"cleared the built-in style of {len(ws.tables)} Excel table(s)")
     case_changes = []
     for row in ws.iter_rows(min_row=1, max_row=d["max_r"], min_col=1, max_col=max(d["max_c"], ws.max_column)):
         for c in row:
@@ -550,7 +696,6 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
             ws.row_dimensions[r].height = None
     ws.sheet_view.showGridLines = False
     ws.sheet_view.zoomScale = 100
-    ws.sheet_properties.tabColor = None
 
     if not d["table"]:
         return log + ["no table detected: fonts and canvas only"]
@@ -575,11 +720,13 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     dr = target_first - first_table_row
     dc = 2 - d["min_c"] if d["min_c"] < 2 else 0
     blocker = None if opts.shift else "--no-shift"
-    blocker = blocker or ("several tables on the sheet" if d["blocks"] else None) or shift_blockers(wb, ws)
-    can_shift = blocker is None
-    for r, _ in title_lines:
-        for c in range(1, d["max_c"] + 1):
-            ws.cell(r, c).value = None
+    blocker = blocker or ("several tables on the sheet" if d["blocks"] else None) \
+        or ("has conditional formatting" if kept_cf else None) or shift_blockers(wb, ws)
+    can_shift = blocker is None and bool(dr or dc)
+    if can_shift:
+        for r, _ in title_lines:
+            for c in range(1, d["max_c"] + 1):
+                ws.cell(r, c).value = None
     if (dr or dc) and can_shift:
         ws.move_range(f"{get_column_letter(d['min_c'])}{first_table_row}:{get_column_letter(d['max_c'])}{d['max_r']}",
                       rows=dr, cols=dc, translate=True)
@@ -602,14 +749,26 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     amount_cols = [c for c in d["num_cols"] if col_kind.get(c) == "amount"]
     hdr = R(header)
 
-    # title block
-    tcol = first_col if not can_shift else 2
-    trow = 2 if can_shift else max(1, hdr - n_title - 1)
-    for i, (txt, role) in enumerate([(title, "title"), (subtitle, "subtitle"), (units, "units")]):
-        if txt and trow + i < R(first_table_row):
-            cell = ws.cell(trow + i, tcol, txt)
-            cell.font = cs.font(role)
-            cell.alignment = cs.ALIGN_LEFT
+    # title block: rewritten at B2:B4 when the table moved; otherwise styled where it is,
+    # so nothing that may be referenced moves and lines with several cells stay apart.
+    if can_shift or not title_lines:
+        tcol = first_col if not can_shift else 2
+        trow = 2 if can_shift else max(1, hdr - n_title - 1)
+        for i, (txt, role) in enumerate([(title, "title"), (subtitle, "subtitle"), (units, "units")]):
+            if txt and trow + i < R(first_table_row) and (can_shift or ws.cell(trow + i, tcol).value is None):
+                cell = ws.cell(trow + i, tcol, txt)
+                cell.font = cs.font(role)
+                cell.alignment = cs.ALIGN_LEFT
+    else:
+        roles_in_place = ["title", "subtitle"] + ["section"] + ["note"] * len(title_lines)
+        for (r, _), role in zip(title_lines, roles_in_place):
+            for c in range(1, ws.max_column + 1):
+                cell = ws.cell(r, c)
+                if cell.value is not None:
+                    cell.font = cs.font(role)
+                    cell.alignment = cs.ALIGN_LEFT
+            if role == "title":
+                ws.row_dimensions[r].height = 20
     if can_shift:
         ws.row_dimensions[1].height = 8
         ws.column_dimensions["A"].width = 2
@@ -710,6 +869,12 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
                 ws.cell(tr, c).font = cs.font("section")
                 ws.cell(tr, c).alignment = Alignment(horizontal="left", vertical="bottom")
             ws.row_dimensions[tr].height = 22
+        for i, cr in enumerate(blk.get("captions", [])):
+            for c in range(lo, hi + 1):
+                cell = ws.cell(R(cr), c)
+                if cell.value is not None:
+                    cell.font = cs.font("section" if i == 0 else "note")
+                    cell.alignment = cs.ALIGN_LEFT
         b_numeric = {C(c) for c in blk["num_cols"]}
         cs.style_header_row(ws, R(blk["header"]), lo, hi, b_numeric)
         style_body(blk["header"], blk["last_data"], blk["roles"], blk["min_c"], blk["max_c"],
@@ -740,7 +905,12 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
             for c in amount_cols:
                 col = ws.column_dimensions[get_column_letter(C(c))]
                 col.width = max(col.width or 0, min(18, need))
-    ws.freeze_panes = ws.cell(hdr + 1, label_cols[-1] + 1)
+    side = [blk for blk in d["blocks"] if blk.get("side")]
+    for blk in side:
+        cs.fit_columns(ws, R(blk["header"]), R(blk["last_data"]), C(blk["min_c"]), C(blk["max_c"]),
+                       {C(c) for c in blk["label_cols"] + blk["text_cols"]}, header_row=R(blk["header"]))
+    # tables side by side: freeze rows only, a frozen column would cut through the others
+    ws.freeze_panes = ws.cell(hdr + 1, 1 if side else label_cols[-1] + 1)
     cs.set_print(ws, hdr, last_col - first_col + 1)
 
     # 9. sentence case, only when asked (--case) and only on structural text:
@@ -833,11 +1003,17 @@ def main() -> None:
     restored = restore_ext_validations(wb, opts.path)
     for title, n in restored.items():
         print(f"  [{title}] restored {n} drop-down list(s) that openpyxl drops (Excel 2010 extension → standard validation)")
+    tab_colours = {ws.title: copy(ws.sheet_properties.tabColor) if ws.sheet_properties.tabColor else None
+                   for ws in wb.worksheets}
     for ws in wb.worksheets:
         vs = wb_vals[ws.title]
         cached = {(c.row, c.column): c.value for row in vs.iter_rows() for c in row if c.value is not None}
         for line in restyle_sheet(wb, ws, spec_all.get(ws.title, {}), opts, cached):
             print(f"  [{ws.title}] {line}")
+    skipped = {n for n, s in spec_all.items() if s.get("skip")}
+    tabs = mute_tab_colours(wb, tab_colours, skipped)
+    if tabs:
+        print(f"  Muted {tabs} sheet tab colour(s) (grouping kept, in dark muted tones)")
     # openpyxl does not keep cached formula results: have Excel recalculate on open,
     # otherwise formula cells look empty until the user presses F9.
     from openpyxl.workbook.properties import CalcProperties

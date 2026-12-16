@@ -79,8 +79,13 @@ Chart series: `#262626`, `#6B6B6B`, `#A6A6A6`, `#D0D0D0`.
 - Negative numbers are **not** red. Parentheses carry the meaning. Sage/brick
   text is reserved for variance columns (actual vs budget), never for ordinary
   negative figures.
-- No colour scales, data bars or icon sets.
-- Tabs: no colour, or the theme accent for a cover/summary sheet only.
+- No colour scales, data bars or icon sets. A conditional format that flags a state
+  (a traffic light, "overdue") keeps its rule, with muted colours: fills as soft
+  tints of the same hue, text as dark desaturated ink.
+- Tabs: no colour, or the theme accent for a cover/summary sheet only. When tab
+  colours group sheets (inputs, outputs), keep the groups in dark muted tones.
+- Excel tables: no built-in table style (it paints its own band and stripes);
+  the cells carry the style.
 
 ## 3. Typography
 

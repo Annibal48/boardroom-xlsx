@@ -64,9 +64,10 @@ FEATURE_LABELS = {
     "ext_validations": "drop-down list(s) stored as Excel 2010 extensions",
     "ext_cond_formats": "conditional format(s) stored as Excel 2010 extensions",
     "sparklines": "sparkline group(s)",
+    "dynamic_arrays": "dynamic array formula(s) (spilling ranges; openpyxl turns them into fixed arrays)",
 }
 # openpyxl drops these and restyle.py cannot rebuild them: it stops unless --force.
-LOST_FEATURES = ("charts", "images", "pivots", "slicers", "ext_cond_formats", "sparklines")
+LOST_FEATURES = ("charts", "images", "pivots", "slicers", "ext_cond_formats", "sparklines", "dynamic_arrays")
 
 
 def package_features(path: str) -> dict:
@@ -77,9 +78,10 @@ def package_features(path: str) -> dict:
     drop-down lists; the rest would be lost.
     """
     feats = {"charts": 0, "images": 0, "pivots": 0, "macros": False, "slicers": 0,
-             "ext_validations": 0, "ext_cond_formats": 0, "sparklines": 0}
+             "ext_validations": 0, "ext_cond_formats": 0, "sparklines": 0, "dynamic_arrays": 0}
     try:
         with zipfile.ZipFile(path) as z:
+            has_metadata = "xl/metadata.xml" in z.namelist()
             for n in z.namelist():
                 if n.startswith("xl/charts/chart"):
                     feats["charts"] += 1
@@ -96,6 +98,8 @@ def package_features(path: str) -> dict:
                     feats["ext_validations"] += x.count("<x14:dataValidation ")
                     feats["ext_cond_formats"] += x.count("<x14:conditionalFormatting")
                     feats["sparklines"] += x.count("<x14:sparklineGroup ")
+                    if has_metadata:   # cm="…" points to the dynamic-array metadata part
+                        feats["dynamic_arrays"] += len(re.findall(r'<c\b[^>]*\bcm="\d+"', x))
     except zipfile.BadZipFile:
         pass
     return feats
@@ -198,6 +202,13 @@ def audit_sheet(ws) -> list[dict]:
     if saturated:
         top = ", ".join(f"#{h}" for h, _ in saturated.most_common(4))
         add("high", "saturated_fill", f"Loud fill colours in {sum(saturated.values())} cells ({top}).", sum(saturated.values()))
+    # Excel tables with a built-in Medium/Dark style: the same loud header band (pattern 1)
+    loud_tables = [t.name for t in ws.tables.values()
+                   if t.tableStyleInfo is not None and t.tableStyleInfo.name
+                   and re.match(r"TableStyle(Medium|Dark)", t.tableStyleInfo.name)]
+    if loud_tables:
+        add("high", "table_style", f"{len(loud_tables)} Excel table(s) use a loud built-in style "
+            f"({', '.join(loud_tables[:3])}{'…' if len(loud_tables) > 3 else ''}).", len(loud_tables))
 
     def status_mark(h: str) -> bool:
         # A muted tint on single cells of one or two columns (e.g. "to review"), never a row band.
@@ -309,8 +320,23 @@ def audit_sheet(ws) -> list[dict]:
         for rule in rng.rules:
             cf_kinds[rule.type] += 1
     loud = {k: v for k, v in cf_kinds.items() if k in ("colorScale", "dataBar", "iconSet")}
-    if loud:
-        add("medium", "cond_format", "Decorative conditional formatting: " + ", ".join(f"{k}×{v}" for k, v in loud.items()) + ".", sum(loud.values()))
+    loud_rules = 0
+    for rng in ws.conditional_formatting:
+        for rule in rng.rules:
+            dxf = rule.dxf
+            if dxf is None:
+                continue
+            cols = []
+            if dxf.fill is not None:
+                cols += [_rgb(dxf.fill.bgColor), _rgb(dxf.fill.fgColor)]
+            if dxf.font is not None:
+                cols.append(_rgb(dxf.font.color))
+            if any(h and aggressive(h) for h in cols):
+                loud_rules += 1
+    if loud or loud_rules:
+        parts = [f"{k}×{v}" for k, v in loud.items()] + ([f"{loud_rules} rule(s) with loud colours"] if loud_rules else [])
+        add("medium", "cond_format", "Decorative or loud conditional formatting: " + ", ".join(parts) + ".",
+            sum(loud.values()) + loud_rules)
 
     # 18 hard-coded totals
     hard_totals = 0
