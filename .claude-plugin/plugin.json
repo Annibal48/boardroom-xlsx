@@ -1,6 +1,6 @@
 {
   "name": "boardroom-xlsx",
-  "version": "0.1.9",
+  "version": "0.2.0",
   "description": "Calm, corporate design for Excel workbooks: audits spreadsheet slop (loud colour bands, borders everywhere, merged cells, emojis, mixed formats) and restyles a copy with a muted navy/blue-grey palette or greyscale, fine rules and accounting conventions.",
   "author": {
     "name": "Annibal48"

@@ -1,0 +1,329 @@
+"""
+Builds tests/fixtures/*.xlsx: one small workbook per kind of real-world file that once
+broke restyle.py. All names and figures are fictitious.
+
+    python tests/make_fixtures.py
+
+Each fixture reproduces the layout that caused the fault, not the original data:
+
+    key_bands        months across; a yellow row of typed inputs; EBITDA under a loud band
+    stacked_headers  quarters / Forecast / year / months above the table
+    symbols          a Wingdings status column (J/K/L faces) and "done" tasks in green
+    checklist        a two-row header over a grid of X marks, grey section bands, gaps;
+                     the original view freezes rows and columns
+    by_rows          one unit per row (hours, %, MW, EUR/MWh), months across
+    statements       assets | liabilities | P&L side by side, a multi-line title block
+    precision        a typed total that needs 17 significant digits
+    xfd_rows         rows formatted out to column XFD
+    dark_fills       a black header band with white text
+    external_link    an external link stored with three alternate paths
+"""
+import os
+import re
+import shutil
+import zipfile
+
+from openpyxl import Workbook
+from openpyxl.styles import Border, Font, PatternFill, Side
+from openpyxl.styles.colors import Color
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# openpyxl writes numbers with 16 significant digits; restyle.py patches that, and the
+# fixtures need the same patch, or 21889612.099999998 would already be saved as .1
+import sys  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "skills", "boardroom-xlsx", "scripts"))
+import restyle  # noqa: E402,F401
+OUT = os.path.join(HERE, "fixtures")
+MONTHS = ["January", "February", "March", "April", "May", "June",
+          "July", "August", "September", "October", "November", "December"]
+thin = Side(style="thin", color="000000")
+box = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+
+def fill(hex6):
+    return PatternFill("solid", start_color=hex6, end_color=hex6)
+
+
+def save(wb, name):
+    path = os.path.join(OUT, f"{name}.xlsx")
+    wb.save(path)
+    return path
+
+
+def key_bands():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Budget"
+    ws["B2"] = "Plant budget 2027"
+    for i, m in enumerate(MONTHS):
+        ws.cell(4, 4 + i, m)
+    ws["P4"] = "Total"
+    rows = [("Energy sold", "MWh"), ("Price", "EUR/MWh"), ("Revenue", "EUR"),
+            ("Biomass cost", "EUR"), ("Other costs", "EUR"), ("EBITDA", "EUR"), ("Taxes", "EUR"),
+            ("Net profit", "EUR")]
+    for k, (label, unit) in enumerate(rows):
+        r = 5 + k
+        ws.cell(r, 2, label)
+        ws.cell(r, 3, unit)
+        for i in range(12):
+            c = 4 + i
+            col = ws.cell(4, c).column_letter
+            if label == "Energy sold":
+                v = 5000 + 37 * i
+            elif label == "Price":
+                v = 112.5 + i          # typed inputs, highlighted yellow
+            elif label == "Revenue":
+                v = f"={col}5*{col}6"
+            elif label == "Biomass cost":
+                v = 210000 + 1000 * i
+            elif label == "Other costs":
+                v = 45000
+            elif label == "EBITDA":
+                v = f"={col}7-{col}8-{col}9"
+            elif label == "Taxes":
+                v = f"={col}10*0.25"
+            else:
+                v = f"={col}10-{col}11"
+            ws.cell(r, c, v)
+        ws.cell(r, 16, f"=SUM(D{r}:O{r})")
+        for c in range(2, 17):
+            ws.cell(r, c).border = box
+    for c in range(4, 16):
+        ws.cell(6, c).fill = fill("FFFF00")                    # input row
+    for r in (10, 12):                                         # key result rows
+        for c in range(2, 17):
+            ws.cell(r, c).fill = fill("003CB4")
+            ws.cell(r, c).font = Font(color="FFFFFF", bold=True)
+    return save(wb, "key_bands")
+
+
+def stacked_headers():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Conso"
+    for i in range(12):
+        ws.cell(4, 5 + i, f"Q{i // 3 + 1}")
+        ws.cell(5, 5 + i, "Forecast")
+        ws.cell(7, 5 + i, MONTHS[i])
+    ws["E6"] = 2027
+    ws.merge_cells("E6:P6")
+    ws["E6"].fill = fill("003CB4")
+    ws["B9"], ws["C9"] = "INGRESOS", "REVENUES"
+    for k, label in enumerate(["Rinv revenue", "Ro revenue", "Pool revenue"]):
+        r = 10 + k
+        ws.cell(r, 2, label)
+        ws.cell(r, 4, "EUR")
+        for i in range(12):
+            ws.cell(r, 5 + i, 100000 + 1000 * k + 10 * i)
+    ws["B14"], ws["D14"] = "Total revenue", "EUR"
+    for i in range(12):
+        col = ws.cell(4, 5 + i).column_letter
+        ws.cell(14, 5 + i, f"=SUM({col}10:{col}12)")
+    return save(wb, "stacked_headers")
+
+
+def symbols():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Plan"
+    for c, h in enumerate(["No", "Task", "Owner", "Start", "Status"], start=1):
+        ws.cell(3, c, h).fill = fill("4472C4")
+    import datetime as dt
+    for k in range(20):
+        r = 4 + k
+        done = k % 3 != 0
+        ws.cell(r, 1, k + 1)
+        ws.cell(r, 2, f"Task {k + 1}").font = Font(color="00B050" if done else "000000")
+        ws.cell(r, 3, "ENG")
+        ws.cell(r, 4, dt.datetime(2026, 1, 5) + dt.timedelta(days=7 * k))
+        ws.cell(r, 5, "J" if done else "L").font = Font(name="Wingdings", size=14)
+    return save(wb, "symbols")
+
+
+def checklist():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Checklist"
+    ws["D3"] = "Weekly check-list"
+    ws["B8"], ws["E8"], ws["F8"], ws["G8"] = "CONTROL", "FREQUENCY", "OWNER", "WEEK"
+    for w in range(20):
+        ws.cell(9, 7 + w, f"W{w + 1}")
+    grey = PatternFill("solid", fgColor=Color(theme=0, tint=-0.15))
+    r = 10
+    for s, section in enumerate(["DATA ANALYSIS", "PERFORMANCE", "SAFETY"]):
+        ws.cell(r, 2, section)
+        for c in range(2, 27):
+            ws.cell(r, c).fill = grey
+        r += 1
+        for k in range(3):
+            ws.cell(r, 3, f"Control {s + 1}.{k + 1}")
+            ws.cell(r, 5, "Weekly")
+            ws.cell(r, 6, "O&M")
+            for w in range(20):
+                if (w + k) % 2 == 0:
+                    ws.cell(r, 7 + w, "X")
+            r += 1
+        r += 1                       # an empty row between sections
+    ws.freeze_panes = "H12"          # original view: rows and columns frozen
+    ws.sheet_view.selection[0].activeCell = "H40"
+    return save(wb, "checklist")
+
+
+def by_rows():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Plant"
+    ws["A1"], ws["B1"] = "PLANT", "Example plant"
+    for i, m in enumerate(MONTHS):
+        ws.cell(4, 5 + i, m)
+    spec = [("Hours", "h", 744, "#,##0"), ("Availability", "%", 0.8525, "0.00%"),
+            ("Capacity", "MW", 9.5504, "#,##0.00"), ("Price", "EUR/MWh", 168.7, "#,##0.000"),
+            ("Energy", "MWh", 6812.4, "#,##0"), ("Heat rate", "kcal/kg", 3499.9985, "#,##0.0")]
+    for k, (label, unit, v, fmt) in enumerate(spec):
+        r = 5 + k
+        ws.cell(r, 2, label)
+        ws.cell(r, 4, unit)
+        for i in range(12):
+            c = ws.cell(r, 5 + i, v)
+            c.number_format = fmt
+    return save(wb, "by_rows")
+
+
+def statements():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Statements"
+    ws["A1"], ws["K1"] = "EXAMPLE ENERGY, S.L.", "EXAMPLE ENERGY, S.L."
+    ws["A2"], ws["K2"] = "BALANCE SHEET AT 31 DECEMBER 2025", "BALANCE SHEET AT 31 DECEMBER 2025"
+    ws["A3"] = "(Expressed in euros)"
+    ws["A5"] = "The notes form part of these statements."
+    blocks = [(1, "ASSETS", ["Non-current assets", "Property, plant", "Current assets", "Cash", "TOTAL ASSETS"]),
+              (6, "EQUITY AND LIABILITIES", ["Equity", "Share capital", "Liabilities", "Suppliers", "TOTAL"]),
+              (11, "PROFIT AND LOSS", ["Revenue", "Supplies", "Staff", "Depreciation", "PROFIT"])]
+    for c0, title, labels in blocks:
+        ws.cell(7, c0, title)
+        ws.cell(7, c0 + 2, "Notes")
+        ws.cell(7, c0 + 3, 2025)
+        ws.cell(7, c0 + 4, 2024)
+        for k, lab in enumerate(labels):
+            ws.cell(8 + k, c0, lab)
+            ws.cell(8 + k, c0 + 2, f"{k + 4}")
+            ws.cell(8 + k, c0 + 3, 1000000 + 12345.67 * k)
+            ws.cell(8 + k, c0 + 4, "-" if k == 2 else 950000 + 1111.11 * k)
+    return save(wb, "statements")
+
+
+def precision():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Summary"
+    ws["B2"] = "Executive summary"
+    ws["B4"], ws["C4"] = "Company", "Equity"
+    ws["B5"], ws["C5"] = "Company A", 21889612.099999998
+    ws["B6"], ws["C6"] = "Company B", 0.1 + 0.2
+    ws["B7"], ws["C7"] = "Total", "=SUM(C5:C6)"
+    return save(wb, "precision")
+
+
+def xfd_rows():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Wide"
+    for i, m in enumerate(MONTHS):
+        ws.cell(4, 3 + i, m)
+    for k in range(30):
+        ws.cell(5 + k, 2, f"Line {k + 1}")
+        for i in range(12):
+            ws.cell(5 + k, 3 + i, 1000 * k + i)
+    band = fill("003CB4")
+    for r in (4, 20):                 # whole rows formatted out to XFD
+        for c in range(1, 16385):
+            ws.cell(r, c).fill = band
+    return save(wb, "xfd_rows")
+
+
+def dark_fills():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Dark"
+    for c, h in enumerate(["Concept", "Notes", "2025", "2024"], start=2):
+        cell = ws.cell(3, c, h)
+        cell.fill = fill("000000")
+        cell.font = Font(color="FFFFFF", bold=True)
+    for k in range(8):
+        ws.cell(4 + k, 2, f"Item {k + 1}")
+        ws.cell(4 + k, 4, 1000 * (k + 1))
+        ws.cell(4 + k, 5, 900 * (k + 1))
+    ws.cell(6, 2).fill = fill("000000")     # a lone black cell: decoration, not a status
+    return save(wb, "dark_fills")
+
+
+def external_link():
+    """A formula pointing at another book, with three alternate paths in the link's
+    relationships (as Excel writes them). openpyxl keeps the first one only."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Linked"
+    ws["B2"] = "Linked figures"
+    ws["B4"], ws["C4"] = "Concept", "Value"
+    ws["B5"], ws["C5"] = "From the other book", "=[1]Data!B6"
+    ws["B6"], ws["C6"] = "Local", 100
+    tmp = os.path.join(OUT, "_external_link_tmp.xlsx")
+    wb.save(tmp)
+    path = os.path.join(OUT, "external_link.xlsx")
+    zin = zipfile.ZipFile(tmp)
+    zout = zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED)
+    for item in zin.infolist():
+        data = zin.read(item.filename)
+        if item.filename == "xl/workbook.xml":
+            s = data.decode("utf-8")
+            s = s.replace("</sheets>", '</sheets><externalReferences><externalReference r:id="rId99"/>'
+                                       "</externalReferences>")
+            if 'xmlns:r=' not in s.split(">", 2)[1]:
+                s = s.replace("<workbook ", '<workbook xmlns:r="http://schemas.openxmlformats.org/'
+                                            'officeDocument/2006/relationships" ', 1)
+            data = s.encode("utf-8")
+        elif item.filename == "xl/_rels/workbook.xml.rels":
+            s = data.decode("utf-8").replace(
+                "</Relationships>",
+                '<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                'relationships/externalLink" Target="externalLinks/externalLink1.xml"/></Relationships>')
+            data = s.encode("utf-8")
+        elif item.filename == "[Content_Types].xml":
+            s = data.decode("utf-8").replace(
+                "</Types>",
+                '<Override PartName="/xl/externalLinks/externalLink1.xml" ContentType="application/'
+                'vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/></Types>')
+            data = s.encode("utf-8")
+        zout.writestr(item, data)
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    zout.writestr("xl/externalLinks/externalLink1.xml",
+                  f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                  f'<externalLink xmlns="{ns}"><externalBook xmlns:r="{rns}" r:id="rId1">'
+                  f'<sheetNames><sheetName val="Data"/></sheetNames>'
+                  f'<sheetDataSet><sheetData sheetId="0"><row r="6"><cell r="B6"><v>42</v></cell></row>'
+                  f'</sheetData></sheetDataSet></externalBook></externalLink>')
+    typ = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath"
+    zout.writestr("xl/externalLinks/_rels/externalLink1.xml.rels",
+                  '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                  '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                  f'<Relationship Id="rId3" Type="{typ}" Target="../../Other/Source%20book.xlsx" TargetMode="External"/>'
+                  f'<Relationship Id="rId2" Type="{typ}" Target="file:///C:\\Other\\Source%20book.xlsx" TargetMode="External"/>'
+                  f'<Relationship Id="rId1" Type="{typ}" Target="/Other/Source%20book.xlsx" TargetMode="External"/>'
+                  '</Relationships>')
+    zout.close()
+    zin.close()
+    os.remove(tmp)
+    return path
+
+
+BUILDERS = [key_bands, stacked_headers, symbols, checklist, by_rows, statements, precision,
+            xfd_rows, dark_fills, external_link]
+
+if __name__ == "__main__":
+    if os.path.isdir(OUT):
+        shutil.rmtree(OUT)
+    os.makedirs(OUT)
+    for build in BUILDERS:
+        print("built", os.path.relpath(build(), HERE))

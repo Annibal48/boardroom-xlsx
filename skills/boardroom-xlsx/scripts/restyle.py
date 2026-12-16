@@ -979,9 +979,11 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     symbols, inks = meaning_fonts(ws)
 
     emoji_cells = 0
+    trace = TRACE.setdefault(ws.title, {"dr": 0, "dc": 0, "box": None, "title_rows": [], "edited": set(), "cased": set()})
     for c in stored(ws):
         if is_text(c.value) and cs.has_emoji(c.value):
             c.value = cs.strip_emoji(c.value)
+            trace["edited"].add((c.row, c.column))
             emoji_cells += 1
     if emoji_cells:
         log.append(f"removed emojis from {emoji_cells} cell(s)")
@@ -1074,6 +1076,8 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
             ws.auto_filter.ref = f"{get_column_letter(c1 + dc)}{r1 + dr}:{get_column_letter(c2 + dc)}{r2 + dr}"
             log.append(f"moved the autofilter to {ws.auto_filter.ref}")
         log.append(f"moved table by {dr:+d} rows, {dc:+d} cols (formulas translated)")
+        trace.update(dr=dr, dc=dc, box=(d["min_c"], first_table_row, d["max_c"], d["max_r"]),
+                     title_rows=[r for r, _ in title_lines])
     elif dr or dc:
         log.append(f"table left in place ({blocker})")
         dr = dc = 0
@@ -1370,6 +1374,7 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
                 kept += 1
                 continue
             case_changes.append(f"{cell.coordinate}: {cell.value!r} → {new!r}")
+            trace["cased"].add((cell.row, cell.column))
             cell.value = new
         if kept:
             log.append(f"left {kept} ALL CAPS cell(s) as is: formulas use them as keys")
@@ -1454,6 +1459,7 @@ def main() -> None:
         print(f"  [{title}] restored {n} drop-down list(s) that openpyxl drops (Excel 2010 extension → standard validation)")
     tab_colours = {ws.title: copy(ws.sheet_properties.tabColor) if ws.sheet_properties.tabColor else None
                    for ws in wb.worksheets}
+    TRACE.clear()
     for ws in wb.worksheets:
         vs = wb_vals[ws.title]
         cached = {(c.row, c.column): c.value for c in stored(vs) if c.value is not None}
@@ -1474,6 +1480,108 @@ def main() -> None:
               "until the user presses F9 in Excel, because openpyxl does not keep cached results.")
     wb.save(out)
     print(f"Saved {out}")
+    problems = integrity_check(opts.path, out)
+    if problems:
+        print("INTEGRITY CHECK FAILED: do not deliver this copy.")
+        for p in problems:
+            print(f"  ! {p}")
+        sys.exit(2)
+    print("Integrity check passed: every value and formula is unchanged, and the package is sound.")
+
+
+# What each sheet's restyle did on purpose, so the integrity check can tell it from damage:
+# table move (rows/cols and the box moved), title rows rewritten, cells whose text was
+# edited (emoji removed: original coordinates; --case: output coordinates).
+TRACE: dict[str, dict] = {}
+
+
+def _norm_text(v) -> str:
+    return " ".join(cs.strip_emoji(str(v)).split()).casefold()
+
+
+def _formula_text(v):
+    return v.text if hasattr(v, "text") else v
+
+
+def integrity_check(src: str, out: str) -> list[str]:
+    """
+    Re-read the saved copy and compare it with the original:
+    - every value and formula is where it should be and unchanged (formulas of a moved
+      table are compared after translating them; numbers must match exactly);
+    - the package does not carry the openpyxl faults that make Excel refuse a file
+      (external link pointing at a missing relationship, selections on a pane the frozen
+      view does not have);
+    - same sheets, in the same order.
+    Returns a list of problems (empty when the copy is sound).
+    """
+    import zipfile
+    from openpyxl.formula.translate import Translator
+    problems = []
+    a = load_workbook(src)
+    b = load_workbook(out)
+    if a.sheetnames != b.sheetnames:
+        problems.append(f"sheets differ: {a.sheetnames} → {b.sheetnames}")
+        return problems
+    for wa in a.worksheets:
+        wb_ = b[wa.title]
+        tr = TRACE.get(wa.title, {"dr": 0, "dc": 0, "box": None, "title_rows": [], "edited": set(), "cased": set()})
+        bad = []
+        for (r, c), cell in wa._cells.items():
+            v = cell.value
+            if v is None:
+                continue
+            box = tr["box"]
+            moved = box is not None and box[0] <= c <= box[2] and box[1] <= r <= box[3]
+            if box is not None and r in tr["title_rows"] and not moved:
+                continue          # title rewritten at the top (logged by restyle)
+            rr, cc = (r + tr["dr"], c + tr["dc"]) if moved else (r, c)
+            w = wb_._cells.get((rr, cc))
+            got = w.value if w is not None else None
+            if isinstance(v, str) and v.startswith("=") and moved:
+                try:
+                    v = Translator(v, origin=cell.coordinate).translate_formula(f"{get_column_letter(cc)}{rr}")
+                except Exception:
+                    pass
+            if _formula_text(v) == _formula_text(got):
+                continue
+            if hasattr(v, "ref") and hasattr(got, "ref") and v.text == got.text:
+                continue
+            if ((r, c) in tr["edited"] or (rr, cc) in tr["cased"]) and isinstance(got, str) \
+                    and _norm_text(v) == _norm_text(got):
+                continue
+            bad.append(f"{cell.coordinate}: {str(_formula_text(v))[:40]!r} → {str(_formula_text(got))[:40]!r}")
+        if bad:
+            problems.append(f"[{wa.title}] {len(bad)} value(s) changed or lost, e.g. " + "; ".join(bad[:3]))
+    # package faults that make Excel refuse the file
+    z = zipfile.ZipFile(out)
+    names = set(z.namelist())
+    for n in sorted(names):
+        m = re.fullmatch(r"xl/externalLinks/externalLink(\d+)\.xml", n)
+        if not m:
+            continue
+        xml = z.read(n).decode("utf-8", "replace")
+        rid = re.search(r'externalBook[^>]*r:id="([^"]+)"', xml)
+        rels = z.read(f"xl/externalLinks/_rels/externalLink{m.group(1)}.xml.rels").decode("utf-8", "replace") \
+            if f"xl/externalLinks/_rels/externalLink{m.group(1)}.xml.rels" in names else ""
+        if rid and f'Id="{rid.group(1)}"' not in rels:
+            problems.append(f"{n}: the external book points at {rid.group(1)}, which its relationships do not define")
+    for n in sorted(names):
+        if not re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n):
+            continue
+        xml = z.read(n).decode("utf-8", "replace")
+        for view in re.findall(r"<sheetView\b.*?</sheetView>", xml, re.S):
+            pane = re.search(r"<pane\b([^>]*)/>", view)
+            attrs = pane.group(1) if pane else ""
+            xs, ys = "xSplit=" in attrs, "ySplit=" in attrs
+            allowed = {"topLeft"} | ({"topRight"} if xs else set()) | ({"bottomLeft"} if ys else set()) \
+                | ({"bottomRight"} if xs and ys else set())
+            panes = re.findall(r'<selection\b[^>]*pane="([^"]+)"', view)
+            wrong = [p for p in panes if p not in allowed]
+            dup = len(panes) != len(set(panes))
+            if wrong or dup:
+                problems.append(f"{n}: sheet view has selections on panes the frozen view lacks "
+                                f"({', '.join(wrong) or 'duplicates'})")
+    return problems
 
 
 def restore_ext_validations(wb, path: str) -> dict[str, int]:

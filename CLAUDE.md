@@ -15,6 +15,8 @@ skills/boardroom-xlsx/SKILL.md      the skill Claude loads
 skills/boardroom-xlsx/references/   design-system.md (the spec), anti-patterns.md (defect catalogue)
 skills/boardroom-xlsx/scripts/      corporate_style.py, audit.py, restyle.py, render.py
 examples/                           make_before.py, before.xlsx, spec.json, after*.xlsx
+tests/                              make_fixtures.py (one workbook per past fault), run_tests.py
+.github/workflows/tests.yml         CI: builds the fixtures and runs the tests
 docs/                               README images (rendered from examples)
 ```
 
@@ -80,6 +82,9 @@ docs/                               README images (rendered from examples)
   the header row) gets the band on both. No frozen columns when there are 5+ label columns.
 - Before freezing, the sheet view is reset: old selections on a pane the new freeze does
   not have make Excel refuse the file.
+- `TRACE` records what each sheet's restyle did on purpose (move, title rows, emoji and
+  --case edits) so `integrity_check()` can tell it from damage. Any new step that edits a
+  value must record it there.
 - Real-world test file used for 0.1.9: an engineering work plan (Wingdings faces, "done"
   tasks in green, weekly check-lists W1–W52 with X, a two-row header).
 - Real-world test file used for 0.1.8: a 20-sheet consolidated budget (stacked headers,
@@ -117,6 +122,7 @@ docs/                               README images (rendered from examples)
 ```bash
 pip install openpyxl            # LibreOffice + poppler needed for render.py
 S=skills/boardroom-xlsx/scripts
+python3 tests/make_fixtures.py && python3 tests/run_tests.py # expect "N/N passed"
 python3 examples/make_before.py
 python3 $S/audit.py examples/before.xlsx | sed -n 3p          # expect a very low score
 python3 $S/restyle.py examples/before.xlsx -o examples/after.xlsx --spec examples/spec.json --case
@@ -126,6 +132,11 @@ python3 $S/audit.py examples/after-mono.xlsx | sed -n 3p      # expect 100/100
 python3 $S/render.py examples/after.xlsx --out /tmp/r         # then look at the PNGs
 claude plugin validate . --profile directory                  # expect "Validation passed"
 ```
+
+Every restyle ends with `integrity_check()` (values, formulas, package faults); a run
+that does not print "Integrity check passed" is a failure. When a real file breaks
+something, add a fixture that reproduces the layout to `tests/make_fixtures.py` and a
+test to `tests/run_tests.py` before fixing it. Real outputs must also be opened in Excel.
 
 If the look changes, regenerate `docs/after.png`, `docs/after-banks.png` and
 `docs/after-mono.png` from the renders (crop to content) so the README stays accurate.

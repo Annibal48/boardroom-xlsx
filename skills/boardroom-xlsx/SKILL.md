@@ -88,7 +88,13 @@ Resolve paths relative to this SKILL.md's folder.
    - side notes or unusual layouts (stacked tables, Excel tables and
      statements side by side with a repeated header are handled);
    - charts (re-create them with the chart palette from the design system).
-6. **Check visually.** Run `render.py` on the output and look at every page.
+6. **Check integrity.** `restyle.py` re-reads the copy after saving and compares
+   every value and formula with the original (a moved table's formulas after
+   translating them), and checks the package for faults that make Excel refuse a
+   file. The last line says `Integrity check passed`. If it says
+   `INTEGRITY CHECK FAILED` (exit code 2), **do not deliver the copy**: tell the
+   user what the check listed and offer to style the workbook manually instead.
+   **Check visually.** Run `render.py` on the output and look at every page.
    Then run `audit.py` on the output; aim for 85+ on every sheet. Fix and repeat.
 7. **Deliver** the restyled copy and a 2–3 line summary of what changed. Do not
    paste the audit in full unless asked.

@@ -1,5 +1,7 @@
 # Boardroom XLSX
 
+[![tests](https://github.com/Annibal48/boardroom-xlsx/actions/workflows/tests.yml/badge.svg)](https://github.com/Annibal48/boardroom-xlsx/actions/workflows/tests.yml)
+
 **A Claude skill that turns loud, AI-looking spreadsheets into calm, corporate workbooks.**
 
 Ask Claude to build or fix an Excel file and you often get the same defaults:
@@ -96,6 +98,26 @@ python skills/boardroom-xlsx/scripts/render.py  examples/after.xlsx
 When the detector guesses wrong (unusual layouts, several tables on one sheet),
 pass a small JSON spec with the header row, total rows, title and units. The
 format is documented at the top of `restyle.py`.
+
+## Safety
+
+The restyle never touches your file: it writes a copy. After saving, it re-reads the
+copy and compares every value and formula with the original, and checks the package
+for the faults that make Excel refuse a file (a broken external link, a frozen view
+with stray selections). If anything differs it says `INTEGRITY CHECK FAILED` and
+exits with code 2, and Claude will not hand you that copy.
+
+The tests rebuild, from scratch, one small workbook for each kind of real-world file
+that once broke the restyle (key-row bands, stacked headers, Wingdings status
+columns, check-lists of ticks, models laid out by rows, statements side by side,
+17-digit numbers, rows formatted out to column XFD, black header bands, external
+links with alternate paths), and check that the damage detector catches damage:
+
+```
+pip install openpyxl
+python tests/make_fixtures.py
+python tests/run_tests.py
+```
 
 ## Limitations
 
