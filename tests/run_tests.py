@@ -189,6 +189,30 @@ def daily_log():
 
 
 @test
+def bill_of_quantities():
+    src, out, log, _ = run("bill_of_quantities")
+    wb = load_workbook(out)
+    cover, orig = wb["Cover"], load_workbook(src)["Cover"]
+    assert "cover or form sheet" in log, log
+    assert len(cover.merged_cells.ranges) == len(orig.merged_cells.ranges), "cover layout kept"
+    assert cover["B18"].font.sz == 17 and cover["B2"].border.left.style == "medium", "sizes and frame kept"
+    assert cover["B21"].alignment.wrap_text, "REV / A keeps its line break"
+    ws = wb["BoQ"]
+    band = restyle.cs.HEADER_FILL[-6:]
+    assert fill_of(find(ws, "Unit")) == band, "the column header row is the header, not the TOTAL line"
+    ch, item = find(ws, "Chapter 1"), find(ws, "Item 1.1")
+    assert ch.font.b and ch.font.color.rgb[-6:] == restyle.cs.ACCENT[-6:], "chapters styled as sections"
+    assert item.font.b and item.font.color.rgb[-6:] != restyle.cs.ACCENT[-6:], "item titles below chapters"
+    descr = [c for c in ws._cells.values() if isinstance(c.value, str) and c.value.startswith("Supply and")]
+    assert descr and all(c.alignment.wrap_text for c in descr), "long descriptions keep wrapping"
+    assert ws.column_dimensions[descr[0].column_letter].width >= 60, "at the width they were written for"
+    opt = find(ws, "Item 1.3")
+    assert fill_of(opt) is not None and fill_of(ws.cell(opt.row + 1, opt.column)) is not None, \
+        "optional items keep their grey highlight"
+    assert fill_of(find(ws, "Item 1.1")) is None
+
+
+@test
 def examples_score_100():
     for theme in ("slate", "mono"):
         out = os.path.join(TMP, f"after_{theme}.xlsx")

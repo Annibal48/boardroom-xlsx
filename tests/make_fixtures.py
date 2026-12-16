@@ -20,6 +20,9 @@ Each fixture reproduces the layout that caused the fault, not the original data:
     chart_sheet      a chart sheet in front of the worksheets (sheet-local names)
     daily_log        the same block every day: date, header, positions, total; a wider
                      side-by-side simulation at the end; empty-string cells
+    bill_of_quantities  a cover page (merged frame, big title); chapters carrying the
+                     SUBTOTAL of their items; a TOTAL line above the header; long wrapped
+                     descriptions; optional items in a theme grey
 """
 import os
 import re
@@ -385,8 +388,74 @@ def daily_log():
     return save(wb, "daily_log")
 
 
+def bill_of_quantities():
+    from openpyxl.styles import Alignment
+    wb = Workbook()
+    cover = wb.active
+    cover.title = "Cover"
+    frame = Border(left=Side(style="medium"), right=Side(style="medium"),
+                   top=Side(style="medium"), bottom=Side(style="medium"))
+    for rng in ["B2:M14", "B15:C15", "D15:F15", "G15:I15", "J15:M15", "B16:C16", "D16:F16",
+                "G16:I16", "J16:M16", "B18:M18", "B19:M19", "B21:E22", "F21:K22", "L21:M21"]:
+        cover.merge_cells(rng)
+    cover["B15"], cover["D15"], cover["G15"], cover["J15"] = "A", "08/12/2024", "ABC", "FIRST ISSUE"
+    cover["B16"], cover["D16"], cover["G16"], cover["J16"] = "REV", "DATE", "PREPARED", "DESCRIPTION"
+    cover["B18"] = "BATTERY STORAGE HYBRID PLANT"
+    cover["B18"].font = Font(size=17, bold=True)
+    cover["B18"].alignment = Alignment(horizontal="center")
+    cover["B19"] = "EXAMPLE TOWN"
+    cover["F21"] = "BILL OF QUANTITIES"
+    cover["F21"].font = Font(size=16, bold=True)
+    cover["B21"] = "REV\nA"
+    cover["B21"].alignment = Alignment(wrap_text=True, horizontal="center")
+    cover["L21"], cover["M22"] = "PAGE:", 0
+    for r in range(2, 23):
+        for c in range(2, 14):
+            cover.cell(r, c).border = frame
+    ws = wb.create_sheet("BoQ")
+    grey = PatternFill("solid", fgColor=Color(theme=0, tint=-0.1499984740745262))
+    chap = PatternFill("solid", fgColor=Color(theme=4, tint=0.7999816888943144))
+    ws["F1"], ws["G1"] = "Phase II", "Yes"
+    ws["A2"], ws["F2"], ws["G2"] = "Bill of quantities", "TOTAL", "=SUBTOTAL(9,G4:G50)"
+    for c in (1, 6, 7):
+        ws.cell(2, c).fill = PatternFill("solid", fgColor=Color(theme=3, tint=0.5))
+    for c, h in zip("DEFG", ["Unit", "Quantity", "Unit price", "Amount"]):
+        ws[f"{c}3"] = h
+    long = ("Supply and installation of the item described, including transport, assembly, "
+            "testing and commissioning, all according to the project specification and the "
+            "applicable standards, with every auxiliary element needed for a complete job.")
+    r = 4
+    for ch in range(3):
+        first = r
+        ws.cell(r, 1, ch)
+        ws.cell(r, 2, f"Chapter {ch}")
+        for c in range(1, 8):
+            ws.cell(r, c).fill = chap
+            ws.cell(r, c).font = Font(bold=True)
+        r += 1
+        for k in range(6):
+            optional = k == 2
+            ws.cell(r, 1, f"{ch}.{k + 1}")
+            ws.cell(r, 3, f"Item {ch}.{k + 1}").font = Font(bold=True)
+            ws.cell(r + 1, 3, long).alignment = Alignment(wrap_text=True)
+            ws.cell(r + 1, 4, "ud")
+            ws.cell(r + 1, 5, '=2*IF(G$1="Yes",1,0)' if optional else 1)
+            ws.cell(r + 1, 6, 1000.0 * (k + 1))
+            ws.cell(r + 1, 7, f"=F{r + 1}*E{r + 1}")
+            if optional:
+                for rr in (r, r + 1):
+                    for c in range(1, 8):
+                        ws.cell(rr, c).fill = grey
+            r += 2
+        ws.cell(first, 7, f"=SUBTOTAL(9,G{first + 1}:G{r - 1})")
+        r += 1
+    ws.column_dimensions["C"].width = 60
+    return save(wb, "bill_of_quantities")
+
+
 BUILDERS = [key_bands, stacked_headers, symbols, checklist, by_rows, statements, precision,
-            xfd_rows, dark_fills, external_link, chart_sheet, daily_log]
+            xfd_rows, dark_fills, external_link, chart_sheet, daily_log,
+            bill_of_quantities]
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)

@@ -161,7 +161,32 @@ def unesc_name(s: str) -> str:
     return s.replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", '"').replace("&lt;", "<").replace("&gt;", ">")
 
 
+_NUMERIC_TEXT = re.compile(r"^\s*\(?-?[\d.,\s]*\d[\d.,\s]*\)?\s*%?\s*$|^\s*[-–]\s*$")
+# on a cover or form only what restyle.py changes there is judged: its layout is the content
+FORM_CODES = {"gridlines", "fonts", "saturated_fill", "coloured_text", "emojis", "cond_format", "tab_colour"}
+
+
+def is_form_sheet(ws) -> bool:
+    """
+    A cover or a form (title page with a revision box and a document block): many merged
+    cells, few figures (typed as text too), little content. Its layout is the content.
+    """
+    vals = [c for c in ws._cells.values() if c.value is not None and str(c.value).strip() != ""]
+    if not vals or len(vals) > 300:
+        return False
+    figures = sum(1 for c in vals if (isinstance(c.value, (int, float)) and not isinstance(c.value, bool))
+                  or (isinstance(c.value, str) and (c.value.startswith("=") or _NUMERIC_TEXT.match(c.value))))
+    return len(ws.merged_cells.ranges) >= 8 and figures <= max(3, 0.1 * len(vals))
+
+
 def audit_sheet(ws) -> list[dict]:
+    findings = _audit_sheet(ws)
+    if is_form_sheet(ws):
+        findings = [f for f in findings if f["code"] in FORM_CODES]
+    return findings
+
+
+def _audit_sheet(ws) -> list[dict]:
     findings: list[dict] = []
 
     def add(sev, code, msg, n=None):
@@ -408,8 +433,11 @@ def main() -> None:
               f"restyle.py writes them back as standard validations.\n")
     if p.get("macros"):
         print("> Contains macros. restyle.py keeps them and saves the copy as .xlsm.\n")
+    forms = {ws.title for ws in wb.worksheets if is_form_sheet(ws)}
     for s in report["sheets"]:
         print(f"## {s['sheet']} — {s['score']}/100\n")
+        if s["sheet"] in forms:
+            print("Cover or form: layout (merged cells, frames, sizes) is not scored; fonts and colours are.\n")
         if not s["findings"]:
             print("No issues found.\n")
             continue

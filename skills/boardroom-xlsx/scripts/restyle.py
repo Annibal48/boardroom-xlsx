@@ -72,7 +72,7 @@ from openpyxl.worksheet.table import TableStyleInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import corporate_style as cs  # noqa: E402
-from audit import FEATURE_LABELS, LOST_FEATURES, aggressive, ext_validations, package_features  # noqa: E402
+from audit import FEATURE_LABELS, LOST_FEATURES, aggressive, ext_validations, is_form_sheet, package_features  # noqa: E402
 
 # openpyxl writes numbers with "%.16g", which drops the 17th digit some doubles need
 # (21889612.099999998 is saved as 21889612.1). repr() round-trips exactly.
@@ -249,11 +249,54 @@ def restore_meaning_fonts(ws, symbols: dict, inks: dict, R=lambda r: r, C=lambda
     return out
 
 
-def fill_hex(cell) -> str | None:
+_THEMES: dict[int, list[str]] = {}
+
+
+def theme_colours(wb) -> list[str]:
+    """The workbook's theme palette in Excel's index order (lt1, dk1, lt2, dk2, accent1–6…)."""
+    key = id(wb)
+    if key not in _THEMES:
+        xml = getattr(wb, "loaded_theme", None) or b""
+        xml = xml.decode("utf-8", "replace") if isinstance(xml, bytes) else str(xml)
+        scheme = re.search(r"<a:clrScheme\b.*?</a:clrScheme>", xml, re.S)
+        found = []
+        if scheme:
+            for name in ("dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4",
+                         "accent5", "accent6", "hlink", "folHlink"):
+                m = re.search(rf"<a:{name}>.*?(?:srgbClr val|lastClr)=\"([0-9A-Fa-f]{{6}})\"", scheme.group(0), re.S)
+                found.append(m.group(1).upper() if m else None)
+        if len(found) == 12:
+            found[0], found[1], found[2], found[3] = found[1], found[0], found[3], found[2]
+        _THEMES[key] = found or [None] * 12
+    return _THEMES[key]
+
+
+def _apply_tint(hex6: str, tint: float) -> str:
+    import colorsys
+    r, g, b = (int(hex6[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    h, l_, s = colorsys.rgb_to_hls(r, g, b)
+    l_ = l_ * (1 + tint) if tint < 0 else l_ * (1 - tint) + tint
+    r, g, b = colorsys.hls_to_rgb(h, max(0.0, min(1.0, l_)), s)
+    return "".join(f"{round(x * 255):02X}" for x in (r, g, b))
+
+
+def fill_hex(cell, theme: bool = False) -> str | None:
+    """The cell's solid fill as RRGGBB (None for none or white). Theme colours only when
+    asked: most rules were tuned on rgb fills, and themed header bands must stay structure."""
     f = cell.fill
-    if f is None or f.fill_type != "solid" or f.fgColor is None or f.fgColor.type != "rgb":
+    if f is None or f.fill_type != "solid" or f.fgColor is None:
         return None
-    v = str(f.fgColor.rgb)[-6:].upper()
+    col = f.fgColor
+    if col.type == "theme" and theme:          # a theme colour (grey bands, light accents) counts as its rgb
+        pal = theme_colours(cell.parent.parent) if cell.parent is not None else []
+        base = pal[col.theme] if isinstance(col.theme, int) and col.theme < len(pal) else None
+        if base is None:
+            return None
+        v = _apply_tint(base, col.tint or 0.0)
+        return v if v != "FFFFFF" else None
+    if col.type != "rgb":
+        return None
+    v = str(col.rgb)[-6:].upper()
     return v if re.fullmatch(r"[0-9A-F]{6}", v) and v != "FFFFFF" else None
 
 
@@ -403,6 +446,10 @@ def find_secondary_tables(cells: dict, row_cells: dict, header: int, max_r: int)
     return found
 
 
+# a sum of the rows right below: =SUBTOTAL(9,G5:G12), =SUM(G5:G12) (the start row is captured)
+CHAPTER_RE = re.compile(r"^=\+?(?:SUBTOTAL\(\s*(?:9|109)\s*,|SUM\()\s*\$?[A-Z]{1,3}\$?(\d+)\s*:", re.I)
+
+
 def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached: dict, spec: dict,
                   last_row: int | None = None) -> dict:
     """
@@ -489,7 +536,7 @@ def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached:
         # a loud fill across the label and figures of a row of formulas marks a key result
         # (EBITDA, net profit): style it as a subtotal, not as a coloured line
         cols = row_cells.get(r, [])
-        fills = [fill_hex(cells[(r, c)]) for c in cols]
+        fills = [fill_hex(cells[(r, c)], theme=True) for c in cols]
         figs = [cells[(r, c)].value for c in cols if c in num_cols and is_figure(cells[(r, c)].value)]
         if len(cols) < 3 or not figs:
             return False
@@ -537,6 +584,18 @@ def analyze_block(cells: dict, row_cells: dict, header: int, end_r: int, cached:
                 grand = [total_rows[-1]]
         for r in grand:
             roles[r] = "grand"
+    # a chapter: a label whose figures total the rows right below it (=SUBTOTAL(9,G5:G12) on
+    # "0 Studies and engineering" in a bill of quantities): a heading that carries its total
+    if not explicit:
+        for r, role in list(roles.items()):
+            if role != "detail" or not label(r):
+                continue
+            figs = [cells[(r, c)].value for c in num_cols if (r, c) in cells and is_figure(cells[(r, c)].value)]
+            if not figs or not all(is_formula(v) for v in figs):
+                continue
+            starts = [int(m.group(1)) for v in figs for m in [CHAPTER_RE.search(v)] if m]
+            if len(starts) == len(figs) and all(r < s <= r + 2 for s in starts):
+                roles[r] = "chapter"
     # a "section" immediately followed by another section or nothing is just a label
     for r, role in list(roles.items()):
         if role == "section":
@@ -630,6 +689,8 @@ def detect(ws, spec: dict, cached: dict | None = None, _groups: list | None = No
             if len(cols) < max(2, 0.6 * width) and not is_repeated(r):
                 continue
             vals = [cells[(r, c)].value for c in cols]
+            if any(is_formula(v) and re.search(r"\b(?:SUBTOTAL|SUM)\(", v, re.I) for v in vals):
+                continue      # a total line above the table ("TOTAL 3 102 424"), not its header
             textish = sum(1 for v in vals if is_text(v) or isinstance(v, (dt.date, dt.datetime)) or
                           (is_num(v) and 1990 <= v <= 2100 and float(v).is_integer()))
             below = [cells[(rr, c)].value for rr in range(r + 1, min(r + 6, max_r) + 1) for c in row_cells.get(rr, [])]
@@ -800,7 +861,19 @@ def find_status_fills(ws, d: dict) -> dict[tuple[int, int], str]:
         return {}
     marks = {}
     for t in [d] + d.get("blocks", []):
-        marks.update(_status_fills_in(ws, t, above=t is d))
+        found = _status_fills_in(ws, t, above=t is d)
+        # a highlighted item: its title row (a section role) goes with the rows it heads
+        for r, role in t["roles"].items():
+            if role != "section":
+                continue
+            if r + 1 not in t.get("soft_rows", set()):
+                continue
+            below = {h for (rr, _), h in found.items() if rr == r + 1}
+            for c in range(t["min_c"], t["max_c"] + 1):
+                h = fill_hex(ws.cell(r, c), theme=True)
+                if h and h in below:
+                    found[(r, c)] = h
+        marks.update(found)
     return marks
 
 
@@ -809,10 +882,14 @@ def _status_fills_in(ws, d: dict, above: bool = True) -> dict[tuple[int, int], s
     # note rows too: a colour legend under the table must keep the colours it explains
     rows = [d["header"]] + [r for r, role in d["roles"].items() if role == "detail"] + list(d.get("note_rows", []))
     band_rows = Counter()   # how many detail rows each colour covers as a band
+    soft_rows = Counter()   # the same, theme colours included (soft highlight bands)
     for r in rows[1:]:
         hs = [fill_hex(ws.cell(r, c)) for c in range(d["min_c"], d["max_c"] + 1)]
         for h in {x for x in hs if x and hs.count(x) >= 2}:
             band_rows[h] += 1
+        hs = [fill_hex(ws.cell(r, c), theme=True) for c in range(d["min_c"], d["max_c"] + 1)]
+        for h in {x for x in hs if x and hs.count(x) >= 2}:
+            soft_rows[h] += 1
     for r in rows:
         filled, nonempty = {}, 0
         for c in range(d["min_c"], d["max_c"] + 1):
@@ -821,6 +898,22 @@ def _status_fills_in(ws, d: dict, above: bool = True) -> dict[tuple[int, int], s
             h = fill_hex(cell)
             if h:
                 filled[c] = h
+        # a soft band on a few detail rows of a long table highlights those rows (optional
+        # scope, "phase II"): zebra stripes cover about half the rows, a highlight a few
+        # Bold banded rows are headings or key lines (structure), and a band over the figures
+        # alone marks a result: only a plain row banded label and all is a highlight
+        soft = {c: h for c in range(d["min_c"], d["max_c"] + 1) if (h := fill_hex(ws.cell(r, c), theme=True))}
+        if soft and r != d["header"]:
+            s_major, s_n = Counter(soft.values()).most_common(1)[0]
+            texts = [c for c in soft if is_text(ws.cell(r, c).value)]
+            bold = any(ws.cell(r, c).font is not None and ws.cell(r, c).font.b for c in soft)
+            covers_label = any(c in d.get("label_cols", []) or c <= min(d.get("label_cols") or [c]) for c in texts)
+            if s_n >= 2 and s_n >= 0.6 * max(nonempty, 1) and not aggressive(s_major) and not _too_dark(s_major) \
+                    and not bold and covers_label and len(rows) >= 10 and soft_rows[s_major] <= 0.2 * (len(rows) - 1):
+                for c, h in soft.items():
+                    if h == s_major:
+                        marks[(r, c)] = h
+                d.setdefault("soft_rows", set()).add(r)
         if not filled:
             continue
         major, n = Counter(filled.values()).most_common(1)[0]
@@ -845,7 +938,9 @@ def _status_fills_in(ws, d: dict, above: bool = True) -> dict[tuple[int, int], s
         if True:
             h = fill_hex(cell)
             year = isinstance(cell.value, int) and 1900 <= cell.value <= 2100   # a "2026" super-header
-            if h and aggressive(h) and not _too_dark(h) and not year and (is_num(cell.value) or is_formula(cell.value)):
+            total = is_formula(cell.value) and re.search(r"\b(?:SUBTOTAL|SUM)\(", cell.value, re.I)
+            if h and aggressive(h) and not _too_dark(h) and not year and not total \
+                    and (is_num(cell.value) or is_formula(cell.value)):
                 marks[(r, c)] = h
     return marks
 
@@ -1006,10 +1101,33 @@ def mute_tab_colours(wb, original: dict, skip: set[str]) -> int:
     return n
 
 
+def restyle_form(ws) -> list[str]:
+    """Covers and forms: keep the layout (merges, frames, sizes, row heights, widths, so
+    pictures keep their shape); unify the font family, mute loud colours, hide gridlines."""
+    family = cs.font("body").name
+    fonts = fills = 0
+    for c in stored(ws):
+        f = c.font
+        if f is not None and f.name != family and (f.name or "").lower() not in SYMBOL_FONTS:
+            nf = copy(f)
+            nf.name = family
+            c.font = nf
+            fonts += 1
+        h = fill_hex(c, theme=True)
+        if h and aggressive(h):
+            c.fill = cs.status_fill(status_colour(h))
+            fills += 1
+    ws.sheet_view.showGridLines = False
+    return [f"cover or form sheet: layout kept (merged cells, frames, sizes); font family unified in "
+            f"{fonts} cell(s)" + (f", {fills} loud fill(s) muted" if fills else "")]
+
+
 def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[str]:
     log = []
     if spec.get("skip"):
         return ["skipped (spec)"]
+    if not spec.get("header_row") and not spec.get("form") is False and (spec.get("form") or is_form_sheet(ws)):
+        return restyle_form(ws)
 
     # 1. unmerge, remembering horizontal spans
     spans = []
@@ -1026,6 +1144,15 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
             orig_fmt[(c.row, c.column)] = (c.number_format or "General", c.is_date)
 
     symbols, inks = meaning_fonts(ws)
+    # long text that wraps onto several lines (item descriptions in a bill of quantities):
+    # the wrap and the column width it was written for are kept, or the text is cut off
+    wrapped = {(c.row, c.column) for c in stored(ws)
+               if is_text(c.value) and c.alignment is not None and c.alignment.wrap_text and len(c.value) > 20}
+    wrap_widths = {}
+    for (_, col) in wrapped:
+        w = ws.column_dimensions[get_column_letter(col)].width
+        if w:
+            wrap_widths[col] = w
 
     emoji_cells = 0
     trace = TRACE.setdefault(ws.title, {"dr": 0, "dc": 0, "box": None, "title_rows": [], "edited": set(), "cased": set()})
@@ -1284,6 +1411,7 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
         pcts = {c for c in kinds if "%" in str(ws.cell(R(b_header), C(c)).value or "")}
         lo, hi = C(b_min_c), C(b_max_c)
         in_section = False
+        has_chapters = "chapter" in b_roles.values()
         for r_orig in range(b_header + 1, b_last + 1):
             r = R(r_orig)
             role = b_roles.get(r_orig, "detail")
@@ -1307,7 +1435,14 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
                 else:
                     lvl = 1 if (in_section and role == "detail" and c == b_labels[0]) else 0
                     cs.style_body_cell(cell, "label", indent_level=lvl)
-            if role == "section":
+            if role == "chapter":
+                cs.style_section_row(ws, r, lo, hi, first=(r_orig == b_header + 1))
+                in_section = True
+            elif role == "section" and has_chapters:   # an item title under a chapter
+                for c in range(lo, hi + 1):
+                    ws.cell(r, c).font = cs.font("subtotal")
+                in_section = True
+            elif role == "section":
                 cs.style_section_row(ws, r, lo, hi, first=(r_orig == b_header + 1))
                 in_section = True
             elif role == "subtotal":
@@ -1439,6 +1574,36 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
 
     log += restore_meaning_fonts(ws, symbols, inks, R, C)
 
+    # 10a. wrapped text back on, at the width it was written for (never narrower)
+    if wrapped:
+        box = trace.get("box")
+
+        def moved(r, c):
+            inside = box is not None and box[0] <= c <= box[2] and box[1] <= r <= box[3]
+            return (r + dr, c + dc) if inside else (r, c)
+        cols, rows_top = set(), set()
+        for (r, c) in wrapped:
+            rr, cc = moved(r, c)
+            cell = ws.cell(rr, cc)
+            al = copy(cell.alignment)
+            al.wrap_text = True
+            al.vertical = "top"
+            cell.alignment = al
+            cols.add((c, cc))
+            rows_top.add(rr)
+        for rr in rows_top:   # unit and figures read on the first line of the text, as written
+            for col in range(1, ws.max_column + 1):
+                cell = ws._cells.get((rr, col))
+                if cell is not None and cell.value is not None and cell.alignment.vertical != "top":
+                    al = copy(cell.alignment)
+                    al.vertical = "top"
+                    cell.alignment = al
+        for c, cc in cols:
+            dim = ws.column_dimensions[get_column_letter(cc)]
+            if c in wrap_widths:
+                dim.width = max(dim.width or 0, min(80, wrap_widths[c]))
+        log.append(f"kept wrapped text in {len(wrapped)} cell(s)")
+
     # 10. status marks back on, in muted tones of the same hue (greys in mono)
     if marks:
         order = [h for h, _ in Counter(marks.values()).most_common()]
@@ -1450,7 +1615,10 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
             (f"#{h}→#{tint[h]}" if tint[h] != h else f"#{h}") + f" ×{counts[h]}" for h in order) +
             ". If a legend names these colours, check it still reads right (or use --drop-status-fills)")
 
-    n = {k: sum(1 for v in roles.values() if v == k) for k in ("section", "subtotal", "grand")}
+    n = {k: sum(1 for v in roles.values() if v == k) for k in ("section", "subtotal", "grand", "chapter")}
+    if n["chapter"]:
+        log.append(f"{n['chapter']} chapter row(s) carry the total of the rows below them: styled as "
+                   f"sections, item titles under them in bold")
     kinds = Counter(col_kind.get(c) for c in d["num_cols"])
     kind_txt = ", ".join(f"{v} {k}" for k, v in sorted(kinds.items()))
     log.append(f"header row {hdr}, {len(label_cols)} label col(s), {len(text_cols)} other text col(s), "

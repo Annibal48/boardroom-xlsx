@@ -76,6 +76,11 @@ Resolve paths relative to this SKILL.md's folder.
    - `table left in place`: the sheet has cross-sheet or absolute references, or
      feeds a drop-down list, so the table was not moved to B6. That is expected;
      the style is still applied.
+   - `cover or form sheet: layout kept`: a title page or form (many merged cells,
+     few figures) keeps its frame, sizes and merges; only fonts and loud colours
+     change. If it is really a table, pass `"form": false` in the spec.
+   - `chapter row(s) carry the total of the rows below them`: a bill of quantities
+     or a budget by chapters; chapters are styled as sections, item titles in bold.
    - `manual calculation`: tell the user to press F9 after opening the copy.
    Text case is left alone by default. Pass `--case` only to turn ALL CAPS
    headers and section/total labels into sentence case; data cells and cells

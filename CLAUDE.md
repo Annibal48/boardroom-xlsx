@@ -92,6 +92,22 @@ docs/                               README images (rendered from examples)
   even when a wider table sets the sheet's width; a date alone in its row, or a short row
   of text over a wider header, is a block caption; the first day's date is a caption too.
   Never rescan the whole sheet per block (`_status_fills_in(above=False)` for blocks).
+- Covers and forms (`audit.is_form_sheet()`: 8+ merged ranges, few figures, figures typed
+  as text included) keep their layout: `restyle_form()` only unifies the font family and
+  mutes loud fills; the audit scores fonts and colours only there.
+- Wrapped text (more than 20 characters) keeps its wrap, its column width (never narrower)
+  and top alignment for its row; Excel refits the row heights on open.
+- A label whose figures are SUM/SUBTOTAL of the rows right below is a "chapter" (styled as
+  a section; sections under it become bold item titles). A row with a SUM/SUBTOTAL is
+  never the header, nor an input parameter above the table.
+- `fill_hex(cell, theme=True)` resolves theme colours (palette from `wb.loaded_theme` plus
+  tint). Only key rows, soft highlight bands and forms use it: resolving themes in the
+  general status scan turned themed header bands into marks (tested on the consolidated
+  budget). A soft band is a highlight only on plain (not bold) rows banded label and all,
+  on at most 20 % of the detail rows; a section row right above one takes its colour.
+- Real-world test file used for 0.2.2: a bill of quantities for a battery plant (a cover
+  page with logos and a frame, chapters carrying SUBTOTALs, long descriptions, optional
+  phase II items in a theme grey).
 - Real-world test file used for 0.2.1: a margin and collateral log (a chart sheet in
   front, ~370 daily blocks over 8,500 rows, 600 merged ranges, a side-by-side simulation).
 - Real-world test file used for 0.1.9: an engineering work plan (Wingdings faces, "done"
