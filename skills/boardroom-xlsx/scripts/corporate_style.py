@@ -71,6 +71,7 @@ SIZE_TITLE, SIZE_SUBTITLE, SIZE_UNITS, SIZE_BODY, SIZE_NOTE = 14, 10, 9, 9, 8
 FMT = {
     "amount": '#,##0;(#,##0);"–"',
     "amount2": '#,##0.00;(#,##0.00);"–"',
+    "amount3": '#,##0.000;(#,##0.000);"–"',   # prices quoted to 3 decimals (energy, FX spreads)
     "thousands": '#,##0,;(#,##0,);"–"',
     "percent": '0.0%;(0.0%);"–"',
     "multiple": '0.0"x";(0.0"x");"–"',
@@ -81,7 +82,7 @@ FMT = {
     "label": "General",
     "text": "General",
 }
-NUMERIC_KINDS = {"amount", "amount2", "thousands", "percent", "multiple", "integer", "rate"}
+NUMERIC_KINDS = {"amount", "amount2", "amount3", "thousands", "percent", "multiple", "integer", "rate"}
 NO_FILL = PatternFill(fill_type=None)
 NO_BORDER = Border()
 

@@ -159,6 +159,7 @@ Chart series: `#262626`, `#6B6B6B`, `#A6A6A6`, `#D0D0D0`.
 |-------------|-----------------------------------|-----------------|
 | Amount      | `#,##0;(#,##0);"–"`               | 1,240 · (85) · – |
 | Amount 2dp  | `#,##0.00;(#,##0.00);"–"`         | 1,240.50        |
+| Amount 3dp  | `#,##0.000;(#,##0.000);"–"`       | 29.727 · (0.237) |
 | Thousands   | `#,##0,;(#,##0,);"–"`             | 1,240 (from 1,240,000) |
 | Percent     | `0.0%;(0.0%);"–"`                 | 12.5 % · (3.0 %) |
 | Multiple    | `0.0"x";(0.0"x");"–"`             | 2.4x            |
@@ -173,6 +174,10 @@ Chart series: `#262626`, `#6B6B6B`, `#A6A6A6`, `#D0D0D0`.
   column stays left-aligned wherever it sits.
 - Excel localises separators automatically (a Spanish Excel shows `1.240`).
 - One format per column. Never mix 0 and 2 decimals in the same block.
+- Decimals are chosen per table (whole units for large amounts) with two
+  exceptions taken from the column's own format: a column quoted to 3+ decimals
+  keeps them (energy prices, spreads: rounding would hide 0.004), and a column
+  formatted without decimals gets none added (volumes, days).
 - State the unit once in the units line instead of repeating `€` in every cell.
 
 ## 7. Print setup

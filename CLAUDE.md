@@ -45,6 +45,11 @@ docs/                               README images (rendered from examples)
 - Columns are typed by content (`column_kinds()`): text, date, integer, rate, amount, and
   mixed (values of every sort: numbers keep their original format).
 - Conditional-format fills: the colour may be in fgColor with bgColor 00000000.
+- Decimals: per table (`amount_kind`), except columns whose own format has 3+ decimals
+  (`amount3`/`rate`) or none (`amount_for()`). `move_range` does not move the autofilter:
+  restyle shifts `ws.auto_filter.ref` itself.
+- Real-world test file used for 0.1.5: 13 sheets of gas price series (~16,000 rows, a
+  chart, autofilters, prices to 3 decimals).
 - Real-world test file used for 0.1.4: a 10-sheet checklist with a priority colour legend,
   "done" rows by conditional format and columns mixing names, years and amounts.
 - Stacked tables: `find_secondary_tables()` + `analyze_block()` per table; a sheet with

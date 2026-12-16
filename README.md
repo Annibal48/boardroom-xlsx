@@ -107,7 +107,7 @@ format is documented at the top of `restyle.py`.
   openpyxl also drops) are written back automatically.
 - Tables are only moved to B6 when no reference can break (no cross-sheet,
   absolute or named references, no drop-down list fed from them). Otherwise the
-  style is applied in place.
+  style is applied in place. An autofilter moves with its table.
 - Text is never re-cased by default. `--case` turns ALL CAPS headers and
   section/total labels into sentence case (never data cells, nor cells that
   formulas use as keys) and logs every change; proper names may need a manual touch.

@@ -67,6 +67,8 @@ Resolve paths relative to this SKILL.md's folder.
      is styled on its own, and tables side by side are never moved.
    - `mixed` in the column kinds: a column of values of every sort (a name, a
      year, an amount). Its numbers keep the format they had.
+   - `N column(s) keep their own decimals`: columns quoted to 3+ decimals, or
+     formatted without decimals, keep that; the rest follow the table format.
    - `further table: header row …`: a second table below the main one was found
      and styled on its own. If it is not a table, pass `"single_table": true`.
    - `table left in place`: the sheet has cross-sheet or absolute references, or

@@ -788,6 +788,10 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     if (dr or dc) and can_shift:
         ws.move_range(f"{get_column_letter(d['min_c'])}{first_table_row}:{get_column_letter(d['max_c'])}{d['max_r']}",
                       rows=dr, cols=dc, translate=True)
+        if ws.auto_filter.ref:   # openpyxl does not move the filter range with the cells
+            c1, r1, c2, r2 = range_boundaries(ws.auto_filter.ref)
+            ws.auto_filter.ref = f"{get_column_letter(c1 + dc)}{r1 + dr}:{get_column_letter(c2 + dc)}{r2 + dr}"
+            log.append(f"moved the autofilter to {ws.auto_filter.ref}")
         log.append(f"moved table by {dr:+d} rows, {dc:+d} cols (formulas translated)")
     elif dr or dc:
         log.append(f"table left in place ({blocker})")
@@ -854,6 +858,46 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     if "decimals" in spec:
         amount_kind = "amount2" if int(spec["decimals"]) == 2 else "amount"
 
+    # decimals per column where the format the column already had requires it (a price
+    # quoted to 3 decimals keeps 3, a volume keeps none); a spec or --decimals overrides it
+    per_col = opts.decimals == "auto" and "decimals" not in spec
+    col_dec: dict[int, int | None] = {}
+
+    def column_decimals(c_orig: int) -> int | None:
+        if c_orig not in col_dec:
+            votes = Counter()
+            numeric = 0
+            for (r, c), (f, is_date) in orig_fmt.items():
+                if c != c_orig or is_date or r <= header:
+                    continue
+                v = ws.cell(R(r), C(c)).value
+                if not (is_num(v) or is_formula(v)):
+                    continue
+                numeric += 1
+                first = f.split(";")[0]
+                if f == "General" or "%" in first or not re.search(r"0", first):
+                    continue
+                m = re.search(r"\.(0+)", first)
+                votes[len(m.group(1)) if m else 0] += 1
+            dec = None
+            if votes and numeric:
+                d, n = votes.most_common(1)[0]
+                if n >= 0.7 * sum(votes.values()) and sum(votes.values()) >= 0.5 * numeric:
+                    dec = d
+            col_dec[c_orig] = dec
+        return col_dec[c_orig]
+
+    def amount_for(c_orig: int) -> str:
+        # The table rule (whole units for large amounts) stands, with two exceptions taken
+        # from the column's own format: 3+ decimals are kept (rounding would hide a spread
+        # of 0.004), and a column formatted without decimals gets none added (volumes, days).
+        d = column_decimals(c_orig) if per_col else None
+        if d is not None and d >= 3:
+            return "amount3" if d == 3 else "rate"
+        if d == 0 and amount_kind == "amount2":
+            return "amount"
+        return amount_kind
+
     def kind_for(r_orig, c_orig, row_label, kinds, pcts):
         f, is_date = orig_fmt.get((r_orig, c_orig), ("General", False))
         ck = kinds.get(c_orig, "amount")
@@ -865,7 +909,7 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
             return "percent"
         if re.fullmatch(r'0\.0"?x"?', f.split(";")[0] or ""):
             return "multiple"
-        return amount_kind
+        return amount_for(c_orig)
 
     def style_body(b_header, b_last, b_roles, b_min_c, b_max_c, b_labels, b_numeric, kinds):
         """Body rows of one table (original coordinates in, sheet coordinates styled)."""
@@ -964,7 +1008,8 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
             for r in range(header + 1, d["last_data"] + 1):
                 v = cached.get((r, c))
                 if is_num(v) and is_formula(ws.cell(R(r), C(c)).value):
-                    need = max(need, len(f"{abs(v):,.{2 if amount_kind == 'amount2' else 0}f}") + 3)
+                    places = {"amount": 0, "amount2": 2, "amount3": 3, "rate": 4}.get(amount_for(c), 2)
+                    need = max(need, len(f"{abs(v):,.{places}f}") + 3)
         if need:
             for c in amount_cols:
                 col = ws.column_dimensions[get_column_letter(C(c))]
@@ -1017,7 +1062,9 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     kind_txt = ", ".join(f"{v} {k}" for k, v in sorted(kinds.items()))
     log.append(f"header row {hdr}, {len(label_cols)} label col(s), {len(text_cols)} other text col(s), "
                f"{len(num_cols)} figure col(s) ({kind_txt or 'none'}), "
-               f"{n['section']} section(s), {n['subtotal']} subtotal(s), {n['grand']} grand total(s), format {amount_kind}")
+               f"{n['section']} section(s), {n['subtotal']} subtotal(s), {n['grand']} grand total(s), format {amount_kind}"
+               + (f" ({len(own)} column(s) keep their own decimals: {', '.join(own)})" if (own := sorted(
+                   {f"{get_column_letter(C(c))}={amount_for(c)}" for c in amount_cols if amount_for(c) != amount_kind})) else ""))
     for blk in d["blocks"]:
         bk = Counter(blk["col_kind"].get(c) for c in blk["num_cols"])
         log.append(f"further table: header row {R(blk['header'])}"

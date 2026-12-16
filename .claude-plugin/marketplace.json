@@ -11,7 +11,7 @@
       "name": "boardroom-xlsx",
       "source": "./",
       "description": "Audit and restyle Excel workbooks in a calm corporate style (muted navy/blue-grey palette or greyscale, fine rules, accounting conventions).",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "category": "productivity",
       "keywords": [
         "excel",
