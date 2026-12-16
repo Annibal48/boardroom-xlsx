@@ -69,6 +69,8 @@ Resolve paths relative to this SKILL.md's folder.
      year, an amount). Its numbers keep the format they had.
    - `N column(s) keep their own decimals`: columns quoted to 3+ decimals, or
      formatted without decimals, keep that; the rest follow the table format.
+   - `table left in place (title block with several cells per line …)`: the
+     title rows are kept where they are, so nothing in them is lost.
    - `further table: header row …`: a second table below the main one was found
      and styled on its own. If it is not a table, pass `"single_table": true`.
    - `table left in place`: the sheet has cross-sheet or absolute references, or
@@ -83,8 +85,8 @@ Resolve paths relative to this SKILL.md's folder.
    `corporate_style.py`:
    - hard-coded totals (`hardcoded_totals` finding) → replace with SUM formulas
      only after confirming with the user, since that changes content;
-   - tables side by side that are not Excel tables, side notes or unusual
-     layouts (stacked tables and Excel tables are handled);
+   - side notes or unusual layouts (stacked tables, Excel tables and
+     statements side by side with a repeated header are handled);
    - charts (re-create them with the chart palette from the design system).
 6. **Check visually.** Run `render.py` on the output and look at every page.
    Then run `audit.py` on the output; aim for 85+ on every sheet. Fix and repeat.

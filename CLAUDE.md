@@ -48,6 +48,14 @@ docs/                               README images (rendered from examples)
 - Decimals: per table (`amount_kind`), except columns whose own format has 3+ decimals
   (`amount3`/`rate`) or none (`amount_for()`). `move_range` does not move the autofilter:
   restyle shifts `ws.auto_filter.ref` itself.
+- openpyxl writes numbers with "%.16g" (drops a 17th digit): restyle patches
+  `openpyxl.cell._writer.safe_string` to write floats with repr().
+- Title blocks with more than 3 lines or several cells per line block the move (they
+  are styled in place). Fills darker than #606060 are never status marks.
+- Side-by-side statements without Excel tables: `side_by_side_groups()` splits on the
+  repeated header (2+ values shared by every group). A typed "-" counts as zero.
+- Real-world test file used for 0.1.6: 22 sheets of statutory statements (assets |
+  liabilities | P&L side by side, merged cells, multi-line title blocks).
 - Real-world test file used for 0.1.5: 13 sheets of gas price series (~16,000 rows, a
   chart, autofilters, prices to 3 decimals).
 - Real-world test file used for 0.1.4: a 10-sheet checklist with a priority colour legend,

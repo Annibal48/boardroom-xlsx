@@ -74,6 +74,20 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import corporate_style as cs  # noqa: E402
 from audit import FEATURE_LABELS, LOST_FEATURES, aggressive, ext_validations, package_features  # noqa: E402
 
+# openpyxl writes numbers with "%.16g", which drops the 17th digit some doubles need
+# (21889612.099999998 is saved as 21889612.1). repr() round-trips exactly.
+import openpyxl.cell._writer as _cell_writer  # noqa: E402
+from openpyxl.compat import safe_string as _safe_string  # noqa: E402
+
+
+def _exact_string(value):
+    if isinstance(value, float) and value == value and value not in (float("inf"), float("-inf")):
+        return repr(value)
+    return _safe_string(value)
+
+
+_cell_writer.safe_string = _exact_string
+
 # openpyxl drops x14 data validations on load; main() writes them back (see ext_validations()).
 warnings.filterwarnings("ignore", message="Data Validation extension is not supported")
 
@@ -179,6 +193,8 @@ def column_kinds(cells: dict, cached: dict, header: int, last_r: int, cols: list
                     consts.append(cv)
                 else:
                     guesses.append(formula_kind(v, head))
+            elif isinstance(v, str) and v.strip() in ("-", "–", "—"):
+                consts.append(0)          # a dash typed as zero in statements is a figure
             else:
                 consts.append(v)
         if not consts and not guesses:
@@ -408,14 +424,42 @@ def excel_tables(ws) -> list[tuple[int, int, int, int]]:
     return sorted(out, key=lambda x: (x[1], x[0]))
 
 
-def detect(ws, spec: dict, cached: dict | None = None) -> dict | None:
+def side_by_side_groups(cells: dict, row_cells: dict, header: int, max_r: int) -> list[tuple[int, int, int, int]]:
+    """
+    Statements laid out side by side without Excel tables (assets | liabilities | P&L):
+    the header repeats ("Notes | 2025 | 2024" three times). Each group ends where the
+    header's last value appears again. Two or more values must repeat in every group,
+    so a lone repeated "Total" does not split a monthly table.
+    """
+    cols = sorted(row_cells.get(header, []))
+    if len(cols) < 4:
+        return []
+    norm = lambda v: str(int(v) if is_num(v) and float(v).is_integer() else v).strip().lower()  # noqa: E731
+    vals = [norm(cells[(header, c)].value) for c in cols]
+    ends = [c for c, v in zip(cols, vals) if v == vals[-1]]
+    if len(ends) < 2:
+        return []
+    start, groups = min(c for _, c in cells), []
+    for e in ends:
+        groups.append((header, start, max_r, e))
+        start = e + 1
+    sets = [{v for c, v in zip(cols, vals) if g[1] <= c <= g[3]} for g in groups]
+    if len(set.intersection(*sets)) < 2:
+        return []
+    for g in groups:
+        if not any(r > header and g[1] <= c <= g[3] and is_figure(cells[(r, c)].value) for (r, c) in cells):
+            return []
+    return groups
+
+
+def detect(ws, spec: dict, cached: dict | None = None, _groups: list | None = None) -> dict | None:
     cells = {(c.row, c.column): c for row in ws.iter_rows() for c in row if c.value is not None and str(c.value).strip() != ""}
     if not cells:
         return None
     sheet_max_r = max(r for r, _ in cells)
     # Excel tables say exactly where each table is: the first is the main one, the rest
     # are styled one by one (side by side or stacked). A spec header_row turns this off.
-    tables = [] if "header_row" in spec else excel_tables(ws)
+    tables = _groups if _groups is not None else ([] if "header_row" in spec else excel_tables(ws))
     if len(tables) > 1 and spec.get("single_table"):
         tables = tables[:1]
     all_cells = cells
@@ -448,6 +492,12 @@ def detect(ws, spec: dict, cached: dict | None = None) -> dict | None:
                 break
     if header is None:
         return {"table": False, "min_r": min_r, "max_r": max_r, "min_c": min_c, "max_c": max_c}
+
+    # statements side by side (no Excel tables): style each one as its own block
+    if not tables and _groups is None and not spec.get("single_table"):
+        groups = side_by_side_groups(cells, row_cells, header, max_r)
+        if groups:
+            return detect(ws, spec, cached, _groups=groups)
 
     # other tables further down the sheet end the main one; each is analysed on its own
     secondary = [] if (spec.get("single_table") or tables) else find_secondary_tables(cells, row_cells, header, max_r)
@@ -580,9 +630,16 @@ def _status_fills_in(ws, d: dict) -> dict[tuple[int, int], str]:
         major, n = Counter(filled.values()).most_common(1)[0]
         band = n >= 2 and n >= 0.6 * max(nonempty, 1)
         for c, h in filled.items():
-            if not band or h != major:
+            if (not band or h != major) and not _too_dark(h):
                 marks[(r, c)] = h
     return marks
+
+
+def _too_dark(h: str) -> bool:
+    """Black or near-black fills (header bands with white text, rules drawn as filled
+    cells) are decoration, never a status mark."""
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return max(r, g, b) < 0x60
 
 
 DECORATIVE_CF = ("colorScale", "dataBar", "iconSet")
@@ -778,6 +835,11 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     dr = target_first - first_table_row
     dc = 2 - d["min_c"] if d["min_c"] < 2 else 0
     blocker = None if opts.shift else "--no-shift"
+    # the title block is rewritten as up to 3 single-cell lines; anything richer stays put
+    complex_title = len(title_lines) > 3 or any(
+        sum(1 for c in range(1, ws.max_column + 1) if ws.cell(r, c).value is not None) > 1
+        for r, _ in title_lines)
+    blocker = blocker or ("title block with several cells per line or more than 3 lines" if complex_title else None)
     blocker = blocker or ("several tables on the sheet" if d["blocks"] else None) \
         or ("has conditional formatting" if kept_cf else None) or shift_blockers(wb, ws)
     can_shift = blocker is None and bool(dr or dc)

@@ -119,8 +119,9 @@ format is documented at the top of `restyle.py`.
 - openpyxl does not keep cached formula results: the copy recalculates when
   Excel opens it, except in workbooks set to manual calculation (press F9).
 - Designed for report-style sheets and listings (labels on the left). Excel
-  tables and tables stacked one below another are styled one by one; dashboards
-  and plain ranges side by side need a spec or manual work.
+  tables, tables stacked one below another and statements side by side with a
+  repeated header ("Notes | 2025 | 2024") are styled one by one; dashboards need
+  a spec or manual work.
 
 ## Customise
 
