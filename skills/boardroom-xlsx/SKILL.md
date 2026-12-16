@@ -81,6 +81,8 @@ Resolve paths relative to this SKILL.md's folder.
      change. If it is really a table, pass `"form": false` in the spec.
    - `chapter row(s) carry the total of the rows below them`: a bill of quantities
      or a budget by chapters; chapters are styled as sections, item titles in bold.
+   - `kept N hidden value(s) hidden`: helper values written in the background
+     colour (white on white) stay invisible, as in the original.
    - `manual calculation`: tell the user to press F9 after opening the copy.
    Text case is left alone by default. Pass `--case` only to turn ALL CAPS
    headers and section/total labels into sentence case; data cells and cells

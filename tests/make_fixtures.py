@@ -23,6 +23,9 @@ Each fixture reproduces the layout that caused the fault, not the original data:
     bill_of_quantities  a cover page (merged frame, big title); chapters carrying the
                      SUBTOTAL of their items; a TOTAL line above the header; long wrapped
                      descriptions; optional items in a theme grey
+    kpi_by_month     one wide table, Actual | Budget | Comments for every month; the whole
+                     table on a pale background in two near-identical shades; a helper
+                     value in white; the month to report typed in a theme orange
 """
 import os
 import re
@@ -453,9 +456,60 @@ def bill_of_quantities():
     return save(wb, "bill_of_quantities")
 
 
+def kpi_by_month():
+    from openpyxl.styles import Alignment
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "KPIs"
+    ws["A1"], ws["A2"], ws["A3"] = "Group", "Example Plant", "> Back to contents"
+    ws["B3"] = -1
+    ws["B3"].font = Font(color="FFFFFF")
+    ws["A5"], ws["B5"] = "MONTH TO REPORT", 3
+    for c in ("A5", "B5"):
+        ws[c].fill = PatternFill("solid", fgColor=Color(theme=5, tint=0.3999755851924192))
+    head = ["Indicator", "Current Actual", "Current Budget", "Current Comments", None]
+    for m in ("Jan", "Feb", "Mar"):
+        head += ["Actual", "Budget", "Comments"]
+    for c, h in enumerate(head, 1):
+        if h:
+            ws.cell(8, c, h)
+            ws.cell(8, c).fill = fill("0055C8")
+            ws.cell(8, c).font = Font(color="FFFFFF", bold=True)
+    ws.cell(7, 6, "Jan")
+    ws.cell(7, 9, "Feb")
+    ws.cell(7, 12, "Mar")
+    long = "The operator reported a minor event during maintenance; no lost time and no penalty is expected."
+    r = 9
+    for site in ("North", "South", "East"):
+        ws.cell(r, 1, site).font = Font(bold=True)
+        r += 1
+        for k, (name, base) in enumerate([("Availability", 0.95), ("Efficiency", 0.35),
+                                          ("Revenues", 1500000), ("Opex", 1800000), ("EBITDA", -300000)]):
+            ws.cell(r, 1, f"{name} {site}")
+            for m in range(3):
+                a, b = 6 + 3 * m, 7 + 3 * m
+                ws.cell(r, a, base * (1 + 0.01 * m) + (0.5 if base > 1 else 0))
+                ws.cell(r, b, base)
+                fmt = "0.00%" if base < 1 else ("#,##0.00" if m == 1 else "#,##0")
+                ws.cell(r, a).number_format = ws.cell(r, b).number_format = fmt
+                if k == 0 and site == "North":
+                    ws.cell(r, b + 1, long).alignment = Alignment(wrap_text=True)
+            ws.cell(r, 2, f"=CHOOSE($B$5,F{r},I{r},L{r})")
+            ws.cell(r, 3, f"=CHOOSE($B$5,G{r},J{r},M{r})")
+            ws.cell(r, 4, f"=CHOOSE($B$5,H{r},K{r},N{r})")
+            ws.cell(r, 4).alignment = Alignment(wrap_text=True)
+            r += 1
+    for row in range(9, r):
+        for c in range(1, 15):
+            ws.cell(row, c).fill = fill("E7E9F5" if c in (9, 10, 11) else "E7E9F6")
+    for c in "HKN":
+        ws.column_dimensions[c].width = 40
+    return save(wb, "kpi_by_month")
+
+
 BUILDERS = [key_bands, stacked_headers, symbols, checklist, by_rows, statements, precision,
             xfd_rows, dark_fills, external_link, chart_sheet, daily_log,
-            bill_of_quantities]
+            bill_of_quantities, kpi_by_month]
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)

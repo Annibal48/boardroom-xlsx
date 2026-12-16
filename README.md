@@ -112,7 +112,7 @@ that once broke the restyle (key-row bands, stacked headers, Wingdings status
 columns, check-lists of ticks, models laid out by rows, statements side by side,
 17-digit numbers, rows formatted out to column XFD, black header bands, external
 links with alternate paths, chart sheets in front of the worksheets, daily logs that
-repeat the same block every day, bills of quantities with a cover page), and check that the damage detector catches damage:
+repeat the same block every day, bills of quantities with a cover page, KPI templates by month), and check that the damage detector catches damage:
 
 ```
 pip install openpyxl

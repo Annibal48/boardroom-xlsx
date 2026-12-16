@@ -105,6 +105,18 @@ docs/                               README images (rendered from examples)
   general status scan turned themed header bands into marks (tested on the consolidated
   budget). A soft band is a highlight only on plain (not bold) rows banded label and all,
   on at most 20 % of the detail rows; a section row right above one takes its colour.
+- Side by side means each group has its own row labels (text left of its figures in half
+  its rows); a wide table by months (Actual | Budget | Comments per month) shares column A
+  and is one table.
+- A fill behind 70 %+ of a table's filled cells (near shades, a few units apart, counted
+  together) is its background: never a status mark. Near shades in a row are one band.
+- Values written in their background colour (white on white helpers) stay hidden;
+  formulas that return long wrapped text (=CHOOSE(month, comments…)) wrap on the left.
+  A text column right after a figure column starts one indent in.
+- Input parameters above the table may be in a theme colour (`fill_hex(theme=True)`).
+- Real-world test file used for 0.2.3: a monthly plant KPI template (one wide table by
+  months, the whole table on a pale background, a hidden helper value, the month to
+  report typed in a theme orange, comments pulled in by CHOOSE).
 - Real-world test file used for 0.2.2: a bill of quantities for a battery plant (a cover
   page with logos and a frame, chapters carrying SUBTOTALs, long descriptions, optional
   phase II items in a theme grey).

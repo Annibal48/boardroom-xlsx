@@ -213,6 +213,20 @@ def bill_of_quantities():
 
 
 @test
+def kpi_by_month():
+    _, out, log, _ = run("kpi_by_month")
+    ws = load_workbook(out)["KPIs"]
+    assert "further table" not in log, "one wide table by months, not statements side by side"
+    for c in ("F", "I", "L"):   # every month's Actual styled like the others
+        assert ws[f"{c}13"].number_format == ws["F13"].number_format, (c, ws[f"{c}13"].number_format)
+        assert fill_of(ws[f"{c}10"]) is None, "the pale background is not a status mark"
+    assert fill_of(ws["J11"]) is None, "a near-identical shade of the background is no mark"
+    assert ws["B3"].font.color is not None and ws["B3"].font.color.rgb[-6:] == "FFFFFF", "helper value stays hidden"
+    assert fill_of(ws["B5"]) is not None, "the month to report keeps its input colour"
+    assert (ws["H8"].alignment.indent or 0) >= 1, "Comments after Budget start one indent in"
+
+
+@test
 def examples_score_100():
     for theme in ("slate", "mono"):
         out = os.path.join(TMP, f"after_{theme}.xlsx")

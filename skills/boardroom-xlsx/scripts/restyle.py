@@ -280,6 +280,19 @@ def _apply_tint(hex6: str, tint: float) -> str:
     return "".join(f"{round(x * 255):02X}" for x in (r, g, b))
 
 
+def _colour_hex(col, wb) -> str | None:
+    """A font or fill colour as RRGGBB (rgb or theme plus tint), None when unknown."""
+    if col is None:
+        return None
+    if col.type == "rgb" and isinstance(col.rgb, str):
+        return col.rgb[-6:].upper()
+    if col.type == "theme" and wb is not None:
+        pal = theme_colours(wb)
+        if isinstance(col.theme, int) and col.theme < len(pal) and pal[col.theme]:
+            return _apply_tint(pal[col.theme], col.tint or 0).upper()
+    return None
+
+
 def fill_hex(cell, theme: bool = False) -> str | None:
     """The cell's solid fill as RRGGBB (None for none or white). Theme colours only when
     asked: most rules were tuned on rgb fills, and themed header bands must stay structure."""
@@ -643,6 +656,16 @@ def side_by_side_groups(cells: dict, row_cells: dict, header: int, max_r: int) -
     for g in groups:
         if not any(r > header and g[1] <= c <= g[3] and is_figure(cells[(r, c)].value) for (r, c) in cells):
             return []
+    # each statement has its own row labels; a wide table by months (Actual | Budget |
+    # Comments for every month) shares the labels of its first column
+    for g in groups[1:]:
+        fig_rows = {r for (r, c) in cells if r > header and g[1] <= c <= g[3] and is_figure(cells[(r, c)].value)}
+        labelled = 0
+        for r in fig_rows:
+            first = min(c for c in range(g[1], g[3] + 1) if (r, c) in cells and is_figure(cells[(r, c)].value))
+            labelled += any((r, c) in cells and is_text(cells[(r, c)].value) for c in range(g[1], first))
+        if labelled < 0.5 * len(fig_rows):
+            return []
     return groups
 
 
@@ -877,8 +900,28 @@ def find_status_fills(ws, d: dict) -> dict[tuple[int, int], str]:
     return marks
 
 
+def _near(a: str, b: str, tol: int = 8) -> bool:
+    return all(abs(int(a[i:i + 2], 16) - int(b[i:i + 2], 16)) <= tol for i in (0, 2, 4))
+
+
 def _status_fills_in(ws, d: dict, above: bool = True) -> dict[tuple[int, int], str]:
     marks = {}
+    # a colour behind most of the table is its background, not a mark; nor are shades a
+    # few units off it (E7E9F5 next to E7E9F6: one colour picked twice)
+    share = Counter()
+    n_cells = 0
+    for (r, c), cell in ws._cells.items():
+        if d["header"] < r <= (d.get("last_data") or 10 ** 9) and d["min_c"] <= c <= d["max_c"] \
+                and cell.value is not None:
+            n_cells += 1
+            if (h := fill_hex(cell)):
+                share[h] += 1
+    # most of the table: 70 %+ of its filled cells, near shades together (half the rows in
+    # a colour is a highlight, not a background)
+    background = [h for h in share if sum(n for g, n in share.items() if _near(g, h)) >= 0.7 * max(n_cells, 1)]
+
+    def is_bg(h):
+        return any(_near(h, b) for b in background)
     # note rows too: a colour legend under the table must keep the colours it explains
     rows = [d["header"]] + [r for r, role in d["roles"].items() if role == "detail"] + list(d.get("note_rows", []))
     band_rows = Counter()   # how many detail rows each colour covers as a band
@@ -896,13 +939,14 @@ def _status_fills_in(ws, d: dict, above: bool = True) -> dict[tuple[int, int], s
             cell = ws.cell(r, c)
             nonempty += cell.value is not None and str(cell.value).strip() != ""
             h = fill_hex(cell)
-            if h:
+            if h and not is_bg(h):
                 filled[c] = h
         # a soft band on a few detail rows of a long table highlights those rows (optional
         # scope, "phase II"): zebra stripes cover about half the rows, a highlight a few
         # Bold banded rows are headings or key lines (structure), and a band over the figures
         # alone marks a result: only a plain row banded label and all is a highlight
-        soft = {c: h for c in range(d["min_c"], d["max_c"] + 1) if (h := fill_hex(ws.cell(r, c), theme=True))}
+        soft = {c: h for c in range(d["min_c"], d["max_c"] + 1)
+                if (h := fill_hex(ws.cell(r, c), theme=True)) and not is_bg(h)}
         if soft and r != d["header"]:
             s_major, s_n = Counter(soft.values()).most_common(1)[0]
             texts = [c for c in soft if is_text(ws.cell(r, c).value)]
@@ -917,7 +961,9 @@ def _status_fills_in(ws, d: dict, above: bool = True) -> dict[tuple[int, int], s
         if not filled:
             continue
         major, n = Counter(filled.values()).most_common(1)[0]
+        n = sum(1 for h in filled.values() if _near(h, major))
         band = n >= 2 and n >= 0.6 * max(nonempty, 1)
+        filled = {c: (major if _near(h, major) else h) for c, h in filled.items()}
         for c, h in filled.items():
             v = ws.cell(r, c).value
             year = isinstance(v, int) and 1900 <= v <= 2100 and r <= d["header"] and aggressive(h)
@@ -936,7 +982,7 @@ def _status_fills_in(ws, d: dict, above: bool = True) -> dict[tuple[int, int], s
         if r >= d["header"]:
             continue
         if True:
-            h = fill_hex(cell)
+            h = fill_hex(cell, theme=True)
             year = isinstance(cell.value, int) and 1900 <= cell.value <= 2100   # a "2026" super-header
             total = is_formula(cell.value) and re.search(r"\b(?:SUBTOTAL|SUM)\(", cell.value, re.I)
             if h and aggressive(h) and not _too_dark(h) and not year and not total \
@@ -1148,6 +1194,20 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
     # the wrap and the column width it was written for are kept, or the text is cut off
     wrapped = {(c.row, c.column) for c in stored(ws)
                if is_text(c.value) and c.alignment is not None and c.alignment.wrap_text and len(c.value) > 20}
+    # comments pulled in by a formula (=CHOOSE(month, …)) wrap the same way, on the left
+    text_formulas = {(c.row, c.column) for c in stored(ws)
+                     if is_formula(c.value) and c.alignment is not None and c.alignment.wrap_text
+                     and isinstance((cached or {}).get((c.row, c.column)), str)
+                     and len((cached or {})[(c.row, c.column)]) > 20}
+    wrapped |= text_formulas
+    # helper values hidden in the background colour (white on white) stay hidden
+    hidden = set()
+    for c in stored(ws):
+        if c.value is None or c.font is None or c.font.color is None:
+            continue
+        ink = _colour_hex(c.font.color, ws.parent)
+        if ink and ink == (fill_hex(c, theme=True) or "FFFFFF"):
+            hidden.add((c.row, c.column))
     wrap_widths = {}
     for (_, col) in wrapped:
         w = ws.column_dimensions[get_column_letter(col)].width
@@ -1588,9 +1648,12 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
             al = copy(cell.alignment)
             al.wrap_text = True
             al.vertical = "top"
+            if (r, c) in text_formulas:
+                al.horizontal = "left"
             cell.alignment = al
             cols.add((c, cc))
             rows_top.add(rr)
+            ws.row_dimensions[rr].height = None   # Excel fits the row to the wrapped text
         for rr in rows_top:   # unit and figures read on the first line of the text, as written
             for col in range(1, ws.max_column + 1):
                 cell = ws._cells.get((rr, col))
@@ -1614,6 +1677,32 @@ def restyle_sheet(wb, ws, spec: dict, opts, cached: dict | None = None) -> list[
         log.append("kept status colours (loud ones as muted tints): " + ", ".join(
             (f"#{h}→#{tint[h]}" if tint[h] != h else f"#{h}") + f" ×{counts[h]}" for h in order) +
             ". If a legend names these colours, check it still reads right (or use --drop-status-fills)")
+
+    # 10b. helper values written in the background colour stay invisible
+    if hidden:
+        box = trace.get("box")
+        for (r, c) in hidden:
+            inside = box is not None and box[0] <= c <= box[2] and box[1] <= r <= box[3]
+            cell = ws.cell(r + dr, c + dc) if inside else ws.cell(r, c)
+            f = copy(cell.font)
+            f.color = fill_hex(cell) or "FFFFFF"
+            cell.font = f
+        log.append(f"kept {len(hidden)} hidden value(s) hidden (text in the background colour)")
+
+    # 10c. a text column right after a figure column starts one indent in, so "Budget"
+    # and "Comments" do not read as one heading
+    if d.get("table"):
+        for tb in [d] + d.get("blocks", []):
+            last = max([tb["header"]] + list(tb.get("roles", {}).keys()))
+            for c in tb.get("text_cols", []):
+                if c - 1 not in tb.get("num_cols", []):
+                    continue
+                for r in range(tb["header"], last + 1):
+                    cell = ws._cells.get((R(r), C(c)))
+                    if cell is not None and cell.value is not None and cell.alignment.horizontal in (None, "general", "left"):
+                        al = copy(cell.alignment)
+                        al.horizontal, al.indent = "left", max(al.indent or 0, 1)
+                        cell.alignment = al
 
     n = {k: sum(1 for v in roles.values() if v == k) for k in ("section", "subtotal", "grand", "chapter")}
     if n["chapter"]:
