@@ -1,6 +1,6 @@
 # Boardroom XLSX
 
-[![tests](https://github.com/Annibal48/boardroom-xlsx/actions/workflows/tests.yml/badge.svg)](https://github.com/Annibal48/boardroom-xlsx/actions/workflows/tests.yml)
+[![tests](https://github.com/alvarovillasclaras/boardroom-xlsx/actions/workflows/tests.yml/badge.svg)](https://github.com/alvarovillasclaras/boardroom-xlsx/actions/workflows/tests.yml)
 
 **A Claude skill that turns loud, AI-looking spreadsheets into calm, corporate workbooks.**
 
@@ -57,11 +57,11 @@ and the defect catalogue in [`anti-patterns.md`](skills/boardroom-xlsx/reference
 **Claude Code**
 
 ```bash
-claude plugin marketplace add Annibal48/boardroom-xlsx
+claude plugin marketplace add alvarovillasclaras/boardroom-xlsx
 claude plugin install boardroom-xlsx@boardroom-xlsx
 ```
 
-Or inside a session: `/plugin marketplace add Annibal48/boardroom-xlsx`, then
+Or inside a session: `/plugin marketplace add alvarovillasclaras/boardroom-xlsx`, then
 `/plugin install boardroom-xlsx@boardroom-xlsx`.
 
 **Claude apps (claude.ai, desktop)**
