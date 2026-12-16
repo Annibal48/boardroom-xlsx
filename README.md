@@ -1,0 +1,120 @@
+# Boardroom XLSX
+
+**A Claude skill that turns loud, AI-looking spreadsheets into calm, corporate workbooks.**
+
+Ask Claude to build or fix an Excel file and you often get the same defaults:
+bright blue header bands, borders around every cell, merged titles, emojis in the
+labels, centred numbers and three different number formats in one column. Boardroom
+XLSX replaces that with the look a CFO, an auditor or a board pack expects:
+a muted navy and blue-grey palette (or pure greyscale), fine rules, accounting
+conventions and nothing decorative.
+
+| Before | After (slate) |
+|--------|---------------|
+| ![Before](docs/before.png) | ![After](docs/after.png) |
+
+Greyscale version (`--theme mono`):
+
+![After, mono theme](docs/after-mono.png)
+
+## What it does
+
+- **Audit.** Scores every sheet from 0 to 100 and lists the problems:
+  loud fills and text colours, borders everywhere, merged cells, emojis, mixed number
+  formats, red negatives, centred numbers, ALL CAPS, missing title or units,
+  colour scales, hard-coded totals and more (22 patterns).
+- **Restyle.** Writes a restyled *copy* of the workbook. Values and formulas are
+  untouched. It detects the title block, header row, sections, subtotals and the
+  grand total, then applies the design system: header band, rule above subtotals,
+  double rule under the grand total, negatives in parentheses, zeros as dashes,
+  frozen panes, gridlines off and print setup.
+- **Build.** When Claude creates a new workbook, it uses the same tokens and
+  helpers, so new reports start in this style.
+- **Check.** Renders each sheet to an image so Claude can look at the result
+  before handing it over.
+
+## The style in one minute
+
+- **Muted colour, never loud.** Navy `#1F3A5F` for titles, headers and rules, a
+  soft blue-grey `#DCE4ED` header band and a soft sand `#EFE7D6` behind the
+  bottom line. Prefer no colour at all? Use the `mono` theme (greyscale).
+- Colour is redundant: the table still reads correctly in black and white.
+- Arial throughout, 14 / 10 / 9 / 8 pt.
+- Title, entity and units in B2:B4; table starts on row 6; column A and row 1
+  as margins.
+- `#,##0;(#,##0);"–"` for amounts, `0.0%` for percentages, one format per column.
+- Subtotal: bold with a thin rule above. Grand total: bold, thin rule above and
+  double rule below.
+- No merged cells, no zebra stripes, no traffic-light cells, no data bars.
+
+The full specification is in [`skills/boardroom-xlsx/references/design-system.md`](skills/boardroom-xlsx/references/design-system.md)
+and the defect catalogue in [`anti-patterns.md`](skills/boardroom-xlsx/references/anti-patterns.md).
+
+## Install
+
+**Claude Code**
+
+```bash
+claude plugin marketplace add Annibal48/boardroom-xlsx
+claude plugin install boardroom-xlsx@boardroom-xlsx
+```
+
+Or inside a session: `/plugin marketplace add Annibal48/boardroom-xlsx`, then
+`/plugin install boardroom-xlsx@boardroom-xlsx`.
+
+**Claude apps (claude.ai, desktop)**
+
+Zip the `skills/boardroom-xlsx` folder and upload it as a skill from the app's
+skills settings, where your plan and organisation allow custom skills.
+
+**Other agents that read `SKILL.md`**
+
+Copy `skills/boardroom-xlsx` into the agent's skills folder.
+
+### Requirements
+
+- Python 3.9+ and `openpyxl` (`pip install openpyxl`).
+- Optional, for the visual check: LibreOffice (`soffice`) and poppler (`pdftoppm`).
+
+## Use
+
+Just ask:
+
+> Make this workbook look professional.
+> Audit the design of `budget_2027.xlsx`.
+> Build a bank-balances report for these figures in a corporate style.
+
+Or run the scripts yourself:
+
+```bash
+python skills/boardroom-xlsx/scripts/audit.py   examples/before.xlsx
+python skills/boardroom-xlsx/scripts/restyle.py examples/before.xlsx -o examples/after.xlsx --spec examples/spec.json
+python skills/boardroom-xlsx/scripts/restyle.py examples/before.xlsx -o examples/after-mono.xlsx --spec examples/spec.json --theme mono
+python skills/boardroom-xlsx/scripts/render.py  examples/after.xlsx
+```
+
+When the detector guesses wrong (unusual layouts, several tables on one sheet),
+pass a small JSON spec with the header row, total rows, title and units. The
+format is documented at the top of `restyle.py`.
+
+## Limitations
+
+- openpyxl does not preserve **charts, images, pivot tables or slicers**. The
+  restyle stops if it finds them, unless you pass `--force` (they are then
+  missing from the copy). Claude will tell you and offer alternatives.
+- Tables are only moved to B6 when no reference can break (no cross-sheet,
+  absolute or named references). Otherwise the style is applied in place.
+- ALL CAPS text is converted to sentence case; proper names may need a manual
+  touch, and the script logs every change. Use `--no-case` to skip it.
+- Designed for report-style sheets (one table per sheet, labels on the left).
+  Dashboards and multi-table sheets need a spec or manual work.
+
+## Customise
+
+Add your house style as a new theme in `THEMES` at the top of
+`skills/boardroom-xlsx/scripts/corporate_style.py` (keep the accent dark and the
+fills soft), and update `references/design-system.md` to match.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE). Example figures are fictitious.

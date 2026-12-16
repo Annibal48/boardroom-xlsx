@@ -1,0 +1,122 @@
+---
+name: boardroom-xlsx
+description: Gives Excel workbooks a calm, corporate design (muted navy/blue-grey palette or greyscale, fine rules, accounting conventions) and removes spreadsheet "slop" such as loud header bands, borders on every cell, merged titles, emojis, centred numbers and mixed number formats. Use when the user asks to make a spreadsheet look professional, corporate, clean or board-ready, to format, restyle, tidy up or audit the design of an .xlsx, or when building a new Excel report, budget, cash-flow, P&L or bank-balance sheet that should follow this style. Not for Google Sheets or for changing the figures themselves.
+---
+
+# Boardroom XLSX
+
+Calm, corporate spreadsheet design. Structure comes from typography, white
+space and a few fine rules; colour is allowed only when it is muted and supports
+that structure. Two themes: **slate** (default — navy accent, soft blue-grey
+header band, soft sand behind the bottom line) and **mono** (greyscale). Use mono
+when the user asks for no colour, black and white, or greyscale. The full specification is in
+`references/design-system.md`; the catalogue of defects is in
+`references/anti-patterns.md`. Read both before the first edit in a session.
+
+Scripts (Python 3 + openpyxl; `pip install openpyxl`):
+
+| Script | What it does |
+|--------|--------------|
+| `scripts/audit.py FILE [--json]` | Read-only report of slop findings and a 0–100 score per sheet |
+| `scripts/restyle.py FILE [-o OUT] [--spec SPEC.json] [--theme slate\|mono]` | Writes a restyled **copy**; values and formulas untouched |
+| `scripts/corporate_style.py` | Design tokens and helpers to build new workbooks in this style |
+| `scripts/render.py FILE` | Renders each sheet to PNG through LibreOffice for a visual check |
+
+Resolve paths relative to this SKILL.md's folder.
+
+## Mode 1 — Audit and restyle an existing workbook
+
+1. **Work on a copy.** Never overwrite the user's file. `restyle.py` refuses to.
+2. **Audit first.** Run `audit.py` and summarise the findings in plain words:
+   score per sheet and the 3–5 issues that matter most. If the package line says
+   the file has charts, images, pivot tables or slicers, tell the user that the
+   automated restyle would drop them and offer to (a) restyle a copy without them,
+   or (b) give step-by-step instructions to apply the style in Excel.
+3. **Propose before editing** when the workbook is important or ambiguous: which
+   sheets, title/subtitle/units you will use, and anything you will NOT touch.
+   For a quick request ("make this look professional") go straight to step 4 and
+   state your assumptions in the reply.
+4. **Restyle.** Run `restyle.py`. Read its log line by line:
+   - `header row …, N section(s), N subtotal(s), N grand total(s)`: check this
+     matches the sheet. If detection is wrong, write a spec JSON (format in the
+     script's docstring: `header_row`, `label_cols`, `section_rows`,
+     `subtotal_rows`, `grand_rows`, `total_cols`, `note_rows`, `decimals`,
+     `title`, `subtitle`, `units`, `skip`) and run again. Row numbers and column
+     letters in the spec refer to the **original** file.
+   - `no title block`: supply `title`, `subtitle` (entity) and `units`
+     (currency · scale · period) through the spec. Ask the user if you cannot
+     infer them from the content.
+   - `ALL CAPS → sentence case`: verify proper names (banks, companies, people)
+     were not lowered. Fix those cells afterwards with openpyxl.
+   - `table left in place`: the sheet has cross-sheet or absolute references, so
+     the table was not moved to B6. That is expected; the style is still applied.
+5. **Fix what the script cannot**, by hand with openpyxl and the helpers in
+   `corporate_style.py`:
+   - hard-coded totals (`hardcoded_totals` finding) → replace with SUM formulas
+     only after confirming with the user, since that changes content;
+   - sheets with several tables, side notes or unusual layouts;
+   - charts (re-create them with the chart palette from the design system).
+6. **Check visually.** Run `render.py` on the output and look at every page.
+   Then run `audit.py` on the output; aim for 85+ on every sheet. Fix and repeat.
+7. **Deliver** the restyled copy and a 2–3 line summary of what changed. Do not
+   paste the audit in full unless asked.
+
+## Mode 2 — Build a new workbook in this style
+
+Use `corporate_style.py` instead of styling cells ad hoc:
+
+```python
+import sys; sys.path.insert(0, "<skill>/scripts")
+from openpyxl import Workbook
+import corporate_style as cs
+cs.use_theme("slate")   # or "mono"
+from corporate_style import setup_sheet, write_table, write_note, finish_sheet
+
+wb = Workbook(); ws = wb.active; ws.title = "Cash flow"
+setup_sheet(ws, "Cash flow forecast 2027", "Northwind Energy S.L.", "EUR · Monthly")
+first, last = write_table(
+    ws, top=6, left=2,
+    headers=["Concept", "Jan-27", "Feb-27", "Total"],
+    kinds=["label", "amount", "amount", "amount"],
+    rows=[["Operating receipts", None, None, None],
+          ["Customer collections", 1240500, 1310200, "=SUM(C8:D8)"],
+          ["VAT refunds", 85000, 0, "=SUM(C9:D9)"],
+          ["Total operating receipts", "=SUM(C8:C9)", "=SUM(D8:D9)", "=SUM(E8:E9)"]],
+    row_roles={0: "section", 3: "grand"}, total_col=3)
+write_note(ws, last + 2, 2, "Source: ERP general ledger.")
+finish_sheet(ws, header_row=6, label_col=2)
+wb.save("cash_flow.xlsx")
+```
+
+Rules when building:
+- Formulas for every total and derived figure, never typed results.
+- One number format per block (`amount` for large figures, `amount2` only when
+  cents matter). State currency and scale once in the units line.
+- Title block in B2:B4, table header on row 6, gridlines off, freeze panes,
+  print setup — `setup_sheet` + `finish_sheet` do all of this.
+- For financial models, pass `input_cells` to `write_table` so hard-coded inputs
+  use `INPUT_INK`.
+- Variance columns (actual vs budget): `variance_font(cell, favourable)` gives
+  muted sage/brick text. Never colour ordinary negatives.
+- `highlight_row()` puts the soft sand tint behind one key row; the grand total
+  already gets it in the slate theme. Do not highlight more than one row.
+- Charts: use `cs.CHART_SERIES` in order; highlight one series, keep the rest light.
+
+## Non-negotiables
+
+- Muted colour only, from the theme palette. Nothing vivid or neon: no Excel
+  default blue/green/orange bands, no highlighter yellow, no red negatives, no
+  traffic-light cells, no colour scales or data bars. At most two fills per
+  sheet (header band + one highlight).
+- Colour must be redundant: the table has to read correctly in black and white.
+- No merged cells; use Center Across Selection.
+- No borders except: rule under the header, thin rule above subtotals, rule
+  above + double rule below the grand total, thin rule left of a totals column.
+- Numbers right-aligned with their headers; negatives in parentheses; zero as –.
+- One font family (Arial by default), sizes 14 / 10 / 9 / 8.
+- Never change values, formulas or sheet order unless the user asks.
+
+If the user has their own house style (font, brand colour), add it as a new
+entry in `THEMES` in a copy of `corporate_style.py`: keep the accent dark and
+desaturated, and the fills as soft tints, so the audit's loud-colour check still
+passes.

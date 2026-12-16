@@ -1,0 +1,24 @@
+{
+  "name": "boardroom-xlsx",
+  "owner": {
+    "name": "Annibal48"
+  },
+  "metadata": {
+    "description": "Calm, corporate design for Excel workbooks."
+  },
+  "plugins": [
+    {
+      "name": "boardroom-xlsx",
+      "source": "./",
+      "description": "Audit and restyle Excel workbooks in a calm corporate style (muted navy/blue-grey palette or greyscale, fine rules, accounting conventions).",
+      "version": "0.1.0",
+      "category": "productivity",
+      "keywords": [
+        "excel",
+        "xlsx",
+        "design",
+        "finance"
+      ]
+    }
+  ]
+}

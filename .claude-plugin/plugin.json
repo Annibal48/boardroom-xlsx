@@ -1,0 +1,22 @@
+{
+  "name": "boardroom-xlsx",
+  "version": "0.1.0",
+  "description": "Calm, corporate design for Excel workbooks: audits spreadsheet slop (loud colour bands, borders everywhere, merged cells, emojis, mixed formats) and restyles a copy with a muted navy/blue-grey palette or greyscale, fine rules and accounting conventions.",
+  "author": {
+    "name": "Annibal48"
+  },
+  "homepage": "https://github.com/Annibal48/boardroom-xlsx",
+  "repository": "https://github.com/Annibal48/boardroom-xlsx",
+  "license": "MIT",
+  "keywords": [
+    "excel",
+    "xlsx",
+    "spreadsheet",
+    "design",
+    "formatting",
+    "finance",
+    "corporate",
+    "openpyxl"
+  ],
+  "icon": ".claude-plugin/icon.png"
+}

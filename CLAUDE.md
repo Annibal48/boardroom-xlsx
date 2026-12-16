@@ -1,0 +1,62 @@
+# CLAUDE.md
+
+Guidance for working on this repository with Claude Code.
+
+## What this is
+
+A Claude Code plugin (and Agent Skill) that audits and restyles Excel workbooks in a
+calm, corporate style. The repo root is both the **marketplace** and the **plugin**:
+
+```
+.claude-plugin/marketplace.json     marketplace (one plugin, source "./")
+.claude-plugin/plugin.json          plugin manifest (name, version, icon)
+.claude-plugin/icon.png             1024×1024 icon
+skills/boardroom-xlsx/SKILL.md      the skill Claude loads
+skills/boardroom-xlsx/references/   design-system.md (the spec), anti-patterns.md (defect catalogue)
+skills/boardroom-xlsx/scripts/      corporate_style.py, audit.py, restyle.py, render.py
+examples/                           make_before.py, before.xlsx, spec.json, after*.xlsx
+docs/                               README images (rendered from examples)
+```
+
+## Source of truth
+
+- `references/design-system.md` is the spec. `scripts/corporate_style.py` implements it.
+  **Change both together** (palette in `THEMES`, sizes, number formats, borders).
+- `references/anti-patterns.md` lists the 22 defects. `scripts/audit.py` detects them;
+  severities and penalties (high −12, medium −6, low −2) must match between the two.
+- Themes: `slate` (default: navy `#1F3A5F` accent, `#DCE4ED` header band, `#EFE7D6`
+  sand behind the grand total) and `mono` (greyscale). Every colour must pass
+  `audit.aggressive()`: vivid = HSV s > 0.45 and v > 0.55; loud pastel = v > 0.85 and s > 0.30.
+
+## Rules for changes
+
+- Scripts must never modify values, formulas or sheet order, and never overwrite the input
+  (`restyle.py` writes `<name>_boardroom.xlsx` by default and refuses to overwrite).
+- openpyxl drops charts, images, pivots and slicers: `restyle.py` must keep stopping
+  unless `--force`.
+- Tables are moved to B6 only when nothing can break (`shift_blockers()`): no cross-sheet,
+  absolute, named or data-validation references.
+- Keep the SKILL.md frontmatter `description` under ~1,000 characters and in the third person.
+- English for all repo content.
+
+## Verify after every change
+
+```bash
+pip install openpyxl            # LibreOffice + poppler needed for render.py
+S=skills/boardroom-xlsx/scripts
+python3 examples/make_before.py
+python3 $S/audit.py examples/before.xlsx | sed -n 3p          # expect a very low score
+python3 $S/restyle.py examples/before.xlsx -o examples/after.xlsx --spec examples/spec.json
+python3 $S/restyle.py examples/before.xlsx -o examples/after-mono.xlsx --spec examples/spec.json --theme mono
+python3 $S/audit.py examples/after.xlsx | sed -n 3p           # expect 100/100
+python3 $S/audit.py examples/after-mono.xlsx | sed -n 3p      # expect 100/100
+python3 $S/render.py examples/after.xlsx --out /tmp/r         # then look at the PNGs
+claude plugin validate . --profile directory                  # expect "Validation passed"
+```
+
+If the look changes, regenerate `docs/after.png`, `docs/after-banks.png` and
+`docs/after-mono.png` from the renders (crop to content) so the README stays accurate.
+
+## Release
+
+Bump `version` in both `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`.

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*_png/
+~$*.xlsx
+.DS_Store
+HANDOFF.md
+desktop.ini

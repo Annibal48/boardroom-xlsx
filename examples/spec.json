@@ -1,0 +1,12 @@
+{
+  "Cash flow": {
+    "title": "Cash flow forecast 2027",
+    "subtitle": "Northwind Energy S.L.",
+    "units": "EUR · Monthly forecast, January–June"
+  },
+  "Banks": {
+    "title": "Bank balances",
+    "subtitle": "Northwind Energy S.L.",
+    "units": "EUR · As at 15/12/2026"
+  }
+}
