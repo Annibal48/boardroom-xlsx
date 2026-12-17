@@ -20,6 +20,12 @@ openpyxl and Pillow from this skill's `uv.lock` on the first run. Always call th
 `uv run --project <skill> <skill>/scripts/<script>.py …`, where `<skill>` is this
 SKILL.md's folder. Do not pip-install anything. If `uv` is missing, ask the user to
 install it (https://docs.astral.sh/uv/getting-started/installation/).
+In a sandboxed agent, uv may be refused its shared cache (`Could not acquire lock …
+Access denied`). Then add `--cache-dir` with a folder you may write to, for example
+`uv --cache-dir .uv-cache run --project …` in the working folder. Delete that
+folder when you finish, or tell the user it can be deleted if you may not. The first run also needs network access to download the
+packages; if the sandbox blocks it, ask the user to run
+`uv sync --locked --project <skill>` once outside the agent.
 
 | Script | What it does |
 |--------|--------------|
@@ -61,7 +67,9 @@ write a copy next to it (or where `-o` says); they send nothing over the network
      refer to the **original** file.
    - `no title block`: supply `title`, `subtitle` (entity) and `units`
      (currency · scale · period) through the spec. Ask the user if you cannot
-     infer them from the content.
+     infer them from the content. Write them in sentence case, and the entity as
+     it is normally written ("Northwind Energy S.L.", not "NORTHWIND ENERGY S.L."),
+     even when the source has it in capitals.
    - `kept status colours (loud ones as muted tints)`: cell-level colours that
      mean something ("to review", "unassigned") stay; soft ones unchanged, loud
      ones as a soft tint of the same hue. A colour legend under the table keeps

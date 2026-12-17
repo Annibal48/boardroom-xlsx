@@ -1,6 +1,6 @@
 [project]
 name = "boardroom-xlsx-scripts"
-version = "0.2.7"
+version = "0.2.8"
 description = "Scripts of the boardroom-xlsx skill: audit and restyle Excel workbooks"
 requires-python = ">=3.11"
 dependencies = [

@@ -105,6 +105,10 @@ Keep the folder name `boardroom-xlsx`: the format requires it to match the skill
 Restart the agent afterwards and check that the skill is listed (in most agents,
 `/skills`). The agent needs permission to run shell commands, because the skill runs
 its scripts with `uv`. To update, pull the repository and copy the folder again.
+Agents that run commands in a sandbox (Codex, for example) may block the first
+download of the packages: run `uv sync --locked --project ~/.agents/skills/boardroom-xlsx`
+once in a terminal after copying the folder. If uv is then refused its shared cache,
+the skill tells the agent to use a cache inside the working folder.
 Paths change from release to release in some of these tools; the linked pages are
 the reference.
 
