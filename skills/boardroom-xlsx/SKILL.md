@@ -1,6 +1,8 @@
 ---
 name: boardroom-xlsx
 description: Gives Excel workbooks a calm, corporate design (muted navy/blue-grey palette or greyscale, fine rules, accounting conventions) and removes spreadsheet "slop" such as loud header bands, borders on every cell, merged titles, emojis, centred numbers and mixed number formats. Use when the user asks to make a spreadsheet look professional, corporate, clean or board-ready, to format, restyle, tidy up or audit the design of an .xlsx, or when building a new Excel report, budget, cash-flow, P&L or bank-balance sheet that should follow this style. Not for Google Sheets or for changing the figures themselves.
+license: MIT
+compatibility: Requires uv, which installs Python 3.11+ and the pinned openpyxl and Pillow from uv.lock on the first run. LibreOffice is optional, for render.py.
 ---
 
 # Boardroom XLSX

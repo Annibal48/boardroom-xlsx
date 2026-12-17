@@ -2,9 +2,11 @@
 
 [![tests](https://github.com/alvarovillasclaras/boardroom-xlsx/actions/workflows/tests.yml/badge.svg)](https://github.com/alvarovillasclaras/boardroom-xlsx/actions/workflows/tests.yml)
 
-**A Claude skill that turns loud, AI-looking spreadsheets into calm, corporate workbooks.**
+**An agent skill that turns loud, AI-looking spreadsheets into calm, corporate workbooks.**
+It is a Claude Code plugin, and the same skill runs in Codex, GitHub Copilot, Antigravity,
+Grok Build and any other agent that reads the open [Agent Skills](https://agentskills.io) format.
 
-Ask Claude to build or fix an Excel file and you often get the same defaults:
+Ask an AI agent to build or fix an Excel file and you often get the same defaults:
 bright blue header bands, borders around every cell, merged titles, emojis in the
 labels, centred numbers and three different number formats in one column. Boardroom
 XLSX replaces that with the look a CFO, an auditor or a board pack expects:
@@ -30,9 +32,9 @@ Greyscale version (`--theme mono`):
   grand total, then applies the design system: header band, rule above subtotals,
   double rule under the grand total, negatives in parentheses, zeros as dashes,
   frozen panes, gridlines off and print setup.
-- **Build.** When Claude creates a new workbook, it uses the same tokens and
+- **Build.** When the agent creates a new workbook, it uses the same tokens and
   helpers, so new reports start in this style.
-- **Check.** Renders each sheet to an image so Claude can look at the result
+- **Check.** Renders each sheet to an image so the agent can look at the result
   before handing it over.
 
 ## The style in one minute
@@ -69,9 +71,42 @@ Or inside a session: `/plugin marketplace add alvarovillasclaras/boardroom-xlsx`
 Zip the `skills/boardroom-xlsx` folder and upload it as a skill from the app's
 skills settings, where your plan and organisation allow custom skills.
 
-**Other agents that read `SKILL.md`**
+**Codex, GitHub Copilot, Antigravity, Grok Build and other agents**
 
-Copy `skills/boardroom-xlsx` into the agent's skills folder.
+The skill follows the open [Agent Skills](https://agentskills.io/specification) format,
+so other agents load the same folder unchanged. Most of them read
+`~/.agents/skills/` for skills available in every project. Copy the folder there:
+
+```bash
+git clone --depth 1 https://github.com/alvarovillasclaras/boardroom-xlsx.git
+mkdir -p ~/.agents/skills
+cp -r boardroom-xlsx/skills/boardroom-xlsx ~/.agents/skills/
+```
+
+On Windows (PowerShell):
+
+```powershell
+git clone --depth 1 https://github.com/alvarovillasclaras/boardroom-xlsx.git
+New-Item -ItemType Directory -Force "$HOME\.agents\skills" | Out-Null
+Copy-Item -Recurse boardroom-xlsx\skills\boardroom-xlsx "$HOME\.agents\skills\"
+```
+
+To use it in one project only, copy it into that project's skills folder instead:
+
+| Agent | Every project | One project |
+|-------|---------------|-------------|
+| [Codex](https://learn.chatgpt.com/docs/build-skills) (CLI, IDE, app) | `~/.agents/skills/` | `.agents/skills/` |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills) | `~/.agents/skills/` or `~/.copilot/skills/` | `.agents/skills/` or `.github/skills/` |
+| [Copilot in VS Code](https://code.visualstudio.com/docs/agents/reference/agent-skills-reference) | `~/.copilot/skills/` | `.github/skills/` |
+| [Antigravity CLI](https://antigravity.google/docs/skills) (successor of Gemini CLI) | `~/.agents/skills/` | `.agents/skills/` |
+| [Grok Build](https://docs.grok.com/build/agents-window/skills) (formerly Cursor) | `~/.agents/skills/` | `.agents/skills/` or `.cursor/skills/` |
+
+Keep the folder name `boardroom-xlsx`: the format requires it to match the skill's name.
+Restart the agent afterwards and check that the skill is listed (in most agents,
+`/skills`). The agent needs permission to run shell commands, because the skill runs
+its scripts with `uv`. To update, pull the repository and copy the folder again.
+Paths change from release to release in some of these tools; the linked pages are
+the reference.
 
 ### Requirements
 
@@ -108,7 +143,7 @@ The restyle never touches your file: it writes a copy. After saving, it re-reads
 copy and compares every value and formula with the original, and checks the package
 for the faults that make Excel refuse a file (a broken external link, a frozen view
 with stray selections). If anything differs it says `INTEGRITY CHECK FAILED` and
-exits with code 2, and Claude will not hand you that copy.
+exits with code 2, and the agent will not hand you that copy.
 
 The tests rebuild, from scratch, one small workbook for each kind of real-world file
 that once broke the restyle (key-row bands, stacked headers, Wingdings status
@@ -127,7 +162,7 @@ uv run --project skills/boardroom-xlsx tests/run_tests.py
 - openpyxl does not preserve **charts, shapes and text boxes, pivot tables, slicers,
   sparklines, extended conditional formats or dynamic array formulas** (it turns spilling
   ranges into fixed ones). The restyle stops if it finds them, unless
-  you pass `--force` (they are then missing from the copy). Claude will tell you
+  you pass `--force` (they are then missing from the copy). The agent will tell you
   and offer alternatives. Drop-down lists that point to another sheet (which
   openpyxl also drops) are written back automatically. Pictures such as logos are
   kept when Pillow is installed, and the integrity check verifies that none is lost.
